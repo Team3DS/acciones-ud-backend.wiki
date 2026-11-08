@@ -307,10 +307,10 @@ sequenceDiagram
             UC->>SUSC_REPO: findByStripeSubscriptionId
             UC->>SUSC_REPO: actualizar estado -> ACTIVA
             UC->>OUTBOX: SuscripcionActivada
-        alt invoice.payment_failed
+        else invoice.payment_failed
             UC->>SUSC_REPO: actualizar estado -> PAST_DUE
             UC->>OUTBOX: PagoFallido
-        alt customer.subscription.deleted
+        else customer.subscription.deleted
             UC->>SUSC_REPO: actualizar estado -> CANCELADA
             UC->>OUTBOX: SuscripcionCancelada
         end
