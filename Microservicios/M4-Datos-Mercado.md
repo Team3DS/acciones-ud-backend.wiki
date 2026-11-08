@@ -138,13 +138,13 @@ classDiagram
     class AlpacaMarketDataPort {
         <<interface>>
         +Cotizacion obtenerCotizacion(String symbol)
-        +List~Cotizacion~ obtenerCotizaciones(List~String~ symbols)
-        +List~HistoricoCotizacion~ obtenerHistorico(String, Instant, Instant, Intervalo)
+        +List<Cotizacion> obtenerCotizaciones(List<String> symbols)
+        +List<HistoricoCotizacion> obtenerHistorico(String, Instant, Instant, Intervalo)
     }
 
     class CacheCotizacionesPort {
         <<interface>>
-        +Optional~Cotizacion~ get(String symbol)
+        +Optional<Cotizacion> get(String symbol)
         +void put(String symbol, Cotizacion, Duration ttl)
         +void evict(String symbol)
     }
@@ -152,7 +152,7 @@ classDiagram
     class WebSocketPort {
         <<interface>>
         +void broadcastCotizacion(Cotizacion)
-        +void suscribir(String sessionId, List~String~ symbols)
+        +void suscribir(String sessionId, List<String> symbols)
         +void desuscribir(String sessionId)
     }
 
