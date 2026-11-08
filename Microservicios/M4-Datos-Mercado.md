@@ -128,11 +128,21 @@ classDiagram
         +EstadoMercado obtenerEstado(Instant)
     }
 
-    enum EstadoMercado {
+    class EstadoMercado {
+        <<enumeration>>
         CERRADO
         PRE_MARKET
         ABIERTO
         AFTER_HOURS
+    }
+
+    class Intervalo {
+        <<enumeration>>
+        M1
+        M5
+        M15
+        H1
+        D1
     }
 
     class AlpacaMarketDataPort {
