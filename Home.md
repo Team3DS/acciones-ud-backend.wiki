@@ -55,6 +55,6 @@ Bienvenido a la documentacion tecnica del backend de **Acciones UD**, la platafo
 ## Enlaces Utiles
 
 - **Repositorio Principal**: https://github.com/Team3DS/acciones-ud-backend
-- **Frontend**: https://github.com/Team3DS/glud-credentials-frontend
+- **Frontend**: https://github.com/Team3DS/acciones-ud-frontend
 - **SonarCloud**: https://sonarcloud.io/dashboard?id=Team3DS_acciones-ud-backend
-- **Jira Board**: [Kanban GLUD](https://github.com/orgs/Team3DS/projects)
+- **Jira Board**: [Kanban Acciones UD](https://github.com/orgs/Team3DS/projects)
