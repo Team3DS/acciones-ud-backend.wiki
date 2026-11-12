@@ -1,6 +1,6 @@
 # Acciones UD Backend - Wiki
 
-> **Version**: 1.0 | **Actualizado**: 2026-11-07 | **Equipo**: Team3DS
+> **Version**: 1.1 | **Actualizado**: 2026-11-11 | **Equipo**: Team3DS
 
 ---
 
@@ -38,7 +38,7 @@ Bienvenido a la documentacion tecnica del backend de **Acciones UD**, la platafo
 | Servicio | Puerto | Base de Datos | Estado |
 |----------|--------|---------------|--------|
 | **M1 Identidad** | 8081 | `identidad_db` | Implementado (PR #15) |
-| **M2 Cuentas/Fondos** | 8082 | `fondos_db` | Esqueleto |
+| **M2 Cuentas/Fondos** | 8082 | `fondos_db` | Implementado (PR #16) |
 | **M3 Catalogo** | 8083 | `catalogo_db` | Esqueleto |
 | **M4 Datos Mercado** | 8084 | `mercado_db` + Redis | Esqueleto |
 | **M5 Ordenes** | 8085 | `ordenes_db` | Esqueleto |

@@ -118,6 +118,8 @@ record AuthResponse(
 
 ## M2 - Cuentas y Fondos (`/api/v1/funds/**`, `/api/v1/accounts/**`)
 
+Todos los endpoints exigen JWT, salvo `/actuator/**`, `/v3/api-docs/**` y `/swagger-ui/**`. El claim `roles` es una lista de strings y acepta `ADMINISTRADOR` con o sin el prefijo `ROLE_`.
+
 ### Contratos Criticos para M5 (Saga de Ordenes)
 
 ```mermaid
@@ -130,50 +132,82 @@ sequenceDiagram
     M5->>M2: POST /api/v1/funds/reservations {orderId, userId, amount, idempotencyKey}
     M2->>M2: Validar saldo disponible >= amount
     M2->>M2: Crear Reservation (PENDING) + mover amount a RESERVED
-    M2-->>M5: 201 {reservationId}
+    M2-->>M5: 201 {reservationId, status=PENDING}
 
-    Note over M5,M2: Confirmar reserva (tras ejecucion exitosa)
+    Note over M5,M2: Confirmar reserva (tras ejecucion exitosa, total o parcial)
     M5->>M2: POST /api/v1/funds/reservations/{id}/confirm {executionId, amount}
-    M2->>M2: Marcar Reservation CONFIRMED, mover RESERVED->DEBITED
-    M2->>M2: Crear Movement (DEBIT, COMPRA)
-    M2-->>M5: 200 OK
+    M2->>M2: Marcar Reservation CONFIRMED y guardar execution_id
+    M2->>M2: Descontar RESERVED y devolver el sobrante a AVAILABLE
+    M2->>M2: Crear Movement (DEBITO_COMPRA) y LIBERACION del sobrante
+    M2-->>M5: 200 {status=CONFIRMED}
 
     Note over M5,M2: Liberar reserva (cancelacion/rechazo)
     M5->>M2: POST /api/v1/funds/reservations/{id}/release {reason}
     M2->>M2: Marcar Reservation RELEASED, mover RESERVED->AVAILABLE
-    M2-->>M5: 200 OK
+    M2-->>M5: 200 {status=RELEASED}
 
-    Note over M5,M2: Consulta saldo (para validaciones previas)
+    Note over M5,M2: Consulta saldo o detalle de reserva
     M5->>M2: GET /api/v1/accounts/{userId}/balance
     M2-->>M5: 200 {available, reserved, total}
+    M5->>M2: GET /api/v1/funds/reservations/{id}
+    M2-->>M5: 200 {reservationId, status, amount, available, reserved, total}
 ```
 
-| Metodo | Endpoint | Descripcion |
-|--------|----------|-------------|
-| `POST` | `/funds/reservations` | Crear reserva efectivo |
-| `POST` | `/funds/reservations/{id}/confirm` | Confirmar reserva (ejecucion OK) |
-| `POST` | `/funds/reservations/{id}/release` | Liberar reserva (cancelar) |
-| `GET` | `/accounts/{userId}/balance` | Consultar saldos |
-| `GET` | `/accounts/{userId}/movements` | Historial movimientos (paginado) |
-| `POST` | `/funds/deposits` | Registrar deposito (admin) |
-| `POST` | `/funds/withdrawals` | Solicitar retiro (usuario) |
+| Metodo | Endpoint | Quien | Codigos | Descripcion |
+|--------|----------|-------|---------|-------------|
+| `POST` | `/funds/deposits` | `ADMINISTRADOR` | 201, 400, 403, 404, 409 | Acredita fondos; requiere `Idempotency-Key` |
+| `POST` | `/funds/withdrawals` | Dueno | 201, 400, 403, 404, 409, 422 | Debita saldo disponible; requiere `Idempotency-Key` |
+| `POST` | `/funds/reservations` | Dueno | 201, 400, 403, 404, 409, 422 | Crea la reserva de efectivo |
+| `GET` | `/funds/reservations/{id}` | Dueno o `ADMINISTRADOR` | 200, 403, 404 | Detalle y estado de la reserva |
+| `POST` | `/funds/reservations/{id}/confirm` | Dueno | 200, 400, 403, 404, 409, 422 | Confirma la ejecucion total o parcial |
+| `POST` | `/funds/reservations/{id}/release` | Dueno | 200, 400, 403, 404, 409 | Libera los fondos reservados |
+| `GET` | `/accounts/{userId}/balance` | Dueno o `ADMINISTRADOR` | 200, 403, 404 | Consulta saldos |
+| `GET` | `/accounts/{userId}/movements` | Dueno o `ADMINISTRADOR` | 200, 400, 403, 404 | Historial paginado con filtros |
+
+### Reglas de idempotencia
+
+| Operacion | Clave | Comportamiento |
+|-----------|-------|----------------|
+| Deposito | `Idempotency-Key` (`DEP:`) | Mismos datos devuelven el movimiento original; datos distintos responden 409 |
+| Retiro | `Idempotency-Key` (`RET:`) | Mismos datos devuelven el movimiento original; datos distintos responden 409 |
+| Reserva | Cabecera y/o `idempotencyKey` del cuerpo (`RES:`) | Si vienen ambas y no coinciden, 400; repetir la misma orden y monto devuelve la reserva original |
+| Confirmacion | `executionId` (`CNF:`) | Repetir con el mismo `executionId` devuelve 200; con otro responde 409 |
+| Venta | `orderId` (`VTA:`) | Un solo `CREDITO_VENTA` por orden |
+
+Los errores usan `application/problem+json` con `{timestamp, status, error, message, path, traceId}`, donde `traceId` es el `X-Correlation-ID`.
 
 ### Eventos que Publica M2
 
 | Evento | Routing Key | Payload | Consumidores |
 |--------|-------------|---------|--------------|
-| `FondosReservados` | `m2.fondos.reservados` | `{reservationId, orderId, userId, amount}` | M5 (coordinacion) |
+| `FondosReservados` | `m2.fondos.reservados` | `{reservationId, orderId, userId, amount}` | M5 |
+| `FondosConfirmados` | `m2.fondos.confirmados` | `{reservationId, executionId, amount}` | M5 |
 | `FondosLiberados` | `m2.fondos.liberados` | `{reservationId, reason}` | M5 |
-| `MovimientoCreado` | `m2.movimiento.creado` | `{movementId, userId, type, amount, balance}` | M8 (notificacion), M6 (valoracion) |
+| `MovimientoCreado` | `m2.movimiento.creado` | `{movementId, userId, type, amount, balance}` | M6, M8 |
+
+`reason` es el motivo del evento (`OrdenCancelada` o `OrdenRechazada` por defecto) o `EXPIRADA`. El exchange es `acciones.ud` y la routing key es igual al `eventType`.
 
 ### Eventos que Consume M2
 
 | Evento | Origen | Accion |
 |--------|--------|--------|
-| `OrdenEjecutada` | M5 | Confirmar reserva automatica |
-| `OrdenCancelada` | M5 | Liberar reserva |
-| `OrdenRechazada` | M5 | Liberar reserva |
-| `SuscripcionActivada` | M10 | Crear cargo recurrente |
+| `OrdenEjecutada` | M5 | Si `side=SELL` y trae `userId`, acredita la venta; si no, confirma la reserva de `orderId` |
+| `OrdenCancelada` | M5 | Libera la reserva con el motivo del evento |
+| `OrdenRechazada` | M5 | Libera la reserva con el motivo del evento |
+| `SuscripcionActivada` | M10 | Marca el evento como procesado y lo registra en log; no mueve dinero |
+
+Campos opcionales de `OrdenEjecutada`:
+
+| Campo | Uso |
+|-------|-----|
+| `orderId` | Obligatorio para ubicar la reserva |
+| `executionId` | Obligatorio para confirmar; se guarda en `reserva.execution_id` |
+| `totalAmount` | Obligatorio para confirmar; monto realmente ejecutado |
+| `side` | `SELL` activa la acreditacion de venta |
+| `userId` | Cuenta que recibe el credito cuando `side=SELL` |
+| `fills` | Se acepta y se ignora |
+
+La cola `m2.movimientos` se enlaza al exchange `acciones.ud` con las cuatro routing keys. Los fallos tecnicos se reintentan 3 veces y terminan en `m2.movimientos.dlq` (DLX `acciones.ud.dlx`). Los eventos duplicados se descartan con la tabla `evento_procesado`.
 
 ---
 
