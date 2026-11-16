@@ -1,21 +1,21 @@
 # Contratos REST y Eventos - Acciones UD Backend
 
-> **Version**: 1.0 | **Actualizado**: 2026-11-07 | **Base Path**: `/api/v1/**` via Gateway (8080)
+> **Version**: 1.1 | **Actualizado**: 2026-11-16 | **Base Path**: `/api/v1/**` via Gateway (8080) | **Base**: SAD v0.2 (23/10/2026) + Diccionario v1.1 (30/10/2026)
 
 ---
 
 ## Resumen de Endpoints por Servicio
 
-| Servicio | Prefijo | Puerto Interno | Descripcion |
-|----------|---------|----------------|-------------|
-| **M1 Identidad** | `/auth/**`, `/users/**` | 8081 | Registro, login, MFA, tokens, roles |
-| **M2 Cuentas/Fondos** | `/funds/**`, `/accounts/**` | 8082 | Saldos, reservas, movimientos |
-| **M3 Catalogo** | `/catalog/**`, `/instruments/**` | 8083 | Mercados, instrumentos, simbolos |
-| **M4 Datos Mercado** | `/market/**`, `/quotes/**` | 8084 | Cotizaciones, feed, cache, horarios |
-| **M5 Ordenes** | `/orders/**`, `/executions/**` | 8085 | Ciclo vida ordenes, ejecucion Alpaca |
-| **M6 Portafolio** | `/portfolio/**`, `/positions/**` | 8086 | Posiciones, valoracion, reservas acciones |
-| **M8 Notificaciones** | `/alerts/**`, `/notifications/**` | 8088 | Correos, in-app, alertas precio |
-| **M10 Suscripciones** | `/billing/**`, `/subscriptions/**` | 8090 | Planes, Stripe, webhooks, premium |
+| Servicio | Prefijo | Puerto Interno | BD Propietaria | Descripcion |
+|----------|---------|----------------|----------------|-------------|
+| **M1 Identidad** | `/auth/**`, `/users/**` | 8081 | `identidad_db` | Registro, login, MFA, tokens, roles, estados de usuario |
+| **M2 Cuentas/Fondos** | `/funds/**`, `/accounts/**` | 8082 | `fondos_db` | Saldos, reservas, movimientos, cuentas corretaje Alpaca |
+| **M3 Catalogo** | `/catalog/**`, `/instruments/**` | 8083 | `catalogo_db` | Mercados, sectores, acciones, validacion simbolos |
+| **M4 Datos Mercado** | `/market/**`, `/quotes/**` | 8084 | `mercado_db` + Redis | Cotizaciones, horarios, feriados, WebSocket tiempo real |
+| **M5 Ordenes** | `/orders/**`, `/executions/**` | 8085 | `ordenes_db` | Ciclo vida ordenes, ejecucion Alpaca, comisiones |
+| **M6 Portafolio** | `/portfolio/**`, `/positions/**` | 8086 | `portafolio_db` | Posiciones, valoracion, reservas acciones |
+| **M8 Notificaciones** | `/alerts/**`, `/notifications/**` | 8088 | `avisos_db` | Correos, in-app, alertas precio, reportes mensuales |
+| **M10 Suscripciones** | `/billing/**`, `/subscriptions/**` | 8090 | `pagos_db` | Planes, Stripe, webhooks, premium |
 
 ---
 
@@ -23,52 +23,11 @@
 
 ### Autenticacion y Registro
 
-```mermaid
-sequenceDiagram
-    actor U as Usuario
-    participant GW as Gateway (8080)
-    participant M1 as M1 Identidad (8081)
-    participant REDIS as Redis
-    participant RMQ as RabbitMQ
-    participant M8 as M8 Notificaciones
-
-    U->>GW: POST /api/v1/auth/register {correo, password, nombres, apellidos, tipoDocumento, numeroDocumento, telefono}
-    GW->>M1: Forward request
-    M1->>M1: Validar + BCrypt hash password
-    M1->>M1: Crear User (estado PENDIENTE_VERIFICACION)
-    M1->>REDIS: generateAndStore MFA code (TTL 5min)
-    M1->>RMQ: Publicar UsuarioRegistrado {userId, email, tipo}
-    RMQ-->>M8: Consumir evento
-    M8->>RESEND: Enviar correo bienvenida + codigo MFA
-    M1-->>GW: 201 {id, correo}
-    GW-->>U: 201 Created
-
-    U->>GW: POST /api/v1/auth/login {correo, password}
-    GW->>M1: Forward
-    M1->>M1: Validar credenciales + BCrypt
-    M1->>REDIS: generateAndStore MFA code (TTL 5min)
-    M1->>RMQ: Publicar UsuarioRegistrado (para correo MFA)
-    M1-->>GW: 200 {requiresMfa: true, userId}
-    GW-->>U: 200 OK
-
-    U->>GW: POST /api/v1/auth/mfa/verify {userId, code}
-    GW->>M1: Forward
-    M1->>REDIS: verify + getAndDelete(code)
-    alt Codigo valido
-        M1->>M1: Generar accessToken (15min) + refreshToken (7d)
-        M1->>REDIS: store refreshToken (TTL 7d)
-        M1-->>GW: 200 {accessToken, refreshToken, user}
-    else Codigo invalido/expirado
-        M1-->>GW: 401 {verified: false}
-    end
-    GW-->>U: Response
-```
-
 | Metodo | Endpoint | Descripcion | Request | Response |
 |--------|----------|-------------|---------|----------|
-| `POST` | `/auth/register` | Registro usuario | `RegisterUserRequest` | `201 {id, correo}` |
+| `POST` | `/auth/register` | Registro usuario (estado PENDIENTE_VERIFICACION) | `RegisterUserRequest` | `201 {id, correo}` |
 | `POST` | `/auth/login` | Inicio sesion (inicia MFA) | `LoginRequest` | `200 {requiresMfa, userId}` |
-| `POST` | `/auth/mfa/verify` | Verificar codigo MFA | `MfaVerifyRequest` | `200 {accessToken, refreshToken, user}` |
+| `POST` | `/auth/mfa/verify` | Verificar codigo MFA (6 digitos, TTL 5 min) | `MfaVerifyRequest` | `200 {accessToken, refreshToken, user}` |
 | `POST` | `/auth/refresh` | Renovar access token | `RefreshRequest` | `200 {accessToken}` |
 | `POST` | `/auth/logout` | Cerrar sesion (revoca refresh) | `RefreshRequest` | `200 {message}` |
 
@@ -79,8 +38,10 @@ sequenceDiagram
 | `GET` | `/users/me` | Perfil usuario actual | ANY_AUTHENTICATED |
 | `GET` | `/users/{id}` | Detalle usuario | ADMINISTRADOR |
 | `GET` | `/users` | Listar usuarios (paginado) | ADMINISTRADOR |
-| `PATCH` | `/users/{id}/roles` | Asignar roles | ADMINISTRADOR |
-| `PATCH` | `/users/{id}/estado` | Cambiar estado (ACTIVO/INACTIVO/BLOQUEADO) | ADMINISTRADOR |
+| `PATCH` | `/users/{id}/roles` | Asignar roles (INVERSIONISTA, ADMINISTRADOR, DIRECTIVO, COMISIONISTA, CUMPLIMIENTO) | ADMINISTRADOR |
+| `PATCH` | `/users/{id}/estado` | Cambiar estado (ACTIVO / OPERACIONES_RESTRINGIDAS / BLOQUEADO) | ADMINISTRADOR |
+
+Estados de usuario (SAD RF-81): `PENDIENTE_VERIFICACION`, `ACTIVO`, `OPERACIONES_RESTRINGIDAS`, `BLOQUEADO`. No hay borrado físico; la baja se hace con estado `BLOQUEADO`.
 
 ### DTOs Principales
 
@@ -91,9 +52,11 @@ record RegisterUserRequest(
     String password,
     String nombres,
     String apellidos,
-    String tipoDocumento,
+    String tipoDocumento,      // CC, CE, PASAPORTE, PPT
     String numeroDocumento,
-    String telefono
+    String telefono,
+    String nivelInversionista, // PRINCIPIANTE, EXPERIMENTADO
+    boolean solicitaReporteMensual
 )
 
 // LoginRequest
@@ -112,6 +75,17 @@ record AuthResponse(
     UserInfo user,
     boolean requiresMfa
 )
+
+// UserInfo
+record UserInfo(
+    Long id,
+    String correo,
+    String nombres,
+    String apellidos,
+    Set<String> roles,
+    String estadoUsuario,
+    boolean solicitaReporteMensual
+)
 ```
 
 ---
@@ -120,51 +94,25 @@ record AuthResponse(
 
 ### Contratos Criticos para M5 (Saga de Ordenes)
 
-```mermaid
-sequenceDiagram
-    participant M5 as M5 Ordenes
-    participant M2 as M2 Fondos
-    participant RMQ as RabbitMQ
-
-    Note over M5,M2: Reserva de efectivo (Comando sincrono REST)
-    M5->>M2: POST /api/v1/funds/reservations {orderId, userId, amount, idempotencyKey}
-    M2->>M2: Validar saldo disponible >= amount
-    M2->>M2: Crear Reservation (PENDING) + mover amount a RESERVED
-    M2-->>M5: 201 {reservationId}
-
-    Note over M5,M2: Confirmar reserva (tras ejecucion exitosa)
-    M5->>M2: POST /api/v1/funds/reservations/{id}/confirm {executionId, amount}
-    M2->>M2: Marcar Reservation CONFIRMED, mover RESERVED->DEBITED
-    M2->>M2: Crear Movement (DEBIT, COMPRA)
-    M2-->>M5: 200 OK
-
-    Note over M5,M2: Liberar reserva (cancelacion/rechazo)
-    M5->>M2: POST /api/v1/funds/reservations/{id}/release {reason}
-    M2->>M2: Marcar Reservation RELEASED, mover RESERVED->AVAILABLE
-    M2-->>M5: 200 OK
-
-    Note over M5,M2: Consulta saldo (para validaciones previas)
-    M5->>M2: GET /api/v1/accounts/{userId}/balance
-    M2-->>M5: 200 {available, reserved, total}
-```
-
 | Metodo | Endpoint | Descripcion |
 |--------|----------|-------------|
-| `POST` | `/funds/reservations` | Crear reserva efectivo |
-| `POST` | `/funds/reservations/{id}/confirm` | Confirmar reserva (ejecucion OK) |
-| `POST` | `/funds/reservations/{id}/release` | Liberar reserva (cancelar) |
-| `GET` | `/accounts/{userId}/balance` | Consultar saldos |
-| `GET` | `/accounts/{userId}/movements` | Historial movimientos (paginado) |
+| `POST` | `/funds/reservations` | Crear reserva efectivo (M5 -> M2, idempotente) |
+| `POST` | `/funds/reservations/{id}/confirm` | Confirmar reserva (tras ejecucion exitosa) |
+| `POST` | `/funds/reservations/{id}/release` | Liberar reserva (cancelacion/rechazo) |
+| `GET` | `/accounts/{userId}/balance` | Consultar saldos (disponible, reservado, total) |
+| `GET` | `/accounts/{userId}/movements` | Historial movimientos (paginado, filtros) |
 | `POST` | `/funds/deposits` | Registrar deposito (admin) |
 | `POST` | `/funds/withdrawals` | Solicitar retiro (usuario) |
+| `GET` | `/funds/reservations/{id}` | Detalle reserva |
 
 ### Eventos que Publica M2
 
 | Evento | Routing Key | Payload | Consumidores |
 |--------|-------------|---------|--------------|
-| `FondosReservados` | `m2.fondos.reservados` | `{reservationId, orderId, userId, amount}` | M5 (coordinacion) |
+| `FondosReservados` | `m2.fondos.reservados` | `{reservationId, orderId, userId, amount}` | M5 |
+| `FondosConfirmados` | `m2.fondos.confirmados` | `{reservationId, executionId, amount}` | M5 |
 | `FondosLiberados` | `m2.fondos.liberados` | `{reservationId, reason}` | M5 |
-| `MovimientoCreado` | `m2.movimiento.creado` | `{movementId, userId, type, amount, balance}` | M8 (notificacion), M6 (valoracion) |
+| `MovimientoCreado` | `m2.movimiento.creado` | `{movementId, userId, type, amount, balance}` | M8, M6 |
 
 ### Eventos que Consume M2
 
@@ -173,134 +121,87 @@ sequenceDiagram
 | `OrdenEjecutada` | M5 | Confirmar reserva automatica |
 | `OrdenCancelada` | M5 | Liberar reserva |
 | `OrdenRechazada` | M5 | Liberar reserva |
-| `SuscripcionActivada` | M10 | Crear cargo recurrente |
+| `SuscripcionActivada` | M10 | Programar cargo recurrente |
 
 ---
 
 ## M3 - Catalogo de Mercados (`/api/v1/catalog/**`, `/api/v1/instruments/**`)
 
+### Endpoints REST
+
 | Metodo | Endpoint | Descripcion |
 |--------|----------|-------------|
-| `GET` | `/catalog/markets` | Listar mercados (NYSE, NASDAQ, BVC, etc.) |
-| `GET` | `/catalog/markets/{mic}` | Detalle mercado (horarios, timezone, moneda) |
-| `GET` | `/instruments` | Buscar instrumentos (filtros: symbol, market, type) |
-| `GET` | `/instruments/{symbol}` | Detalle instrumento (metadatos, lot size, tick size) |
-| `GET` | `/instruments/{symbol}/tradable` | Verificar si operable hoy |
+| `GET` | `/catalog/markets` | Listar mercados (NYSE, NASDAQ) |
+| `GET` | `/catalog/markets/{mic}` | Detalle mercado (timezone, moneda, pais) |
+| `GET` | `/instruments` | Buscar acciones (filtros: symbol, market, sector, enabled) |
+| `GET` | `/instruments/{symbol}` | Detalle instrumento (metadatos, lotSize, tickSize) |
+| `GET` | `/instruments/{symbol}/tradable` | Verificar si operable hoy (habilitado + mercado habilitado) |
 | `POST` | `/catalog/markets` | Crear mercado (ADMIN) |
 | `POST` | `/instruments` | Crear instrumento (ADMIN) |
 | `PATCH` | `/instruments/{symbol}` | Actualizar metadatos (ADMIN) |
+
+M3 es propietario de `catalogo_db` con tablas: `MERCADO`, `SECTOR`, `ACCION`. Los horarios y feriados pertenecen a M4; M4 obtiene la zona horaria de M3 por contrato.
 
 ### Eventos que Publica M3
 
 | Evento | Routing Key | Payload |
 |--------|-------------|---------|
-| `InstrumentoCreado` | `m3.instrumento.creado` | `{symbol, name, market, currency, lotSize}` |
+| `InstrumentoCreado` | `m3.instrumento.creado` | `{symbol, name, market, currency, lotSize, sector}` |
 | `InstrumentoActualizado` | `m3.instrumento.actualizado` | `{symbol, changes}` |
 | `MercadoCreado` | `m3.mercado.creado` | `{mic, name, timezone, tradingHours}` |
+| `MercadoActualizado` | `m3.mercado.actualizado` | `{mic, changes}` |
 
 ---
 
 ## M4 - Datos de Mercado (`/api/v1/market/**`, `/api/v1/quotes/**`)
 
+### Endpoints REST
+
 | Metodo | Endpoint | Descripcion |
 |--------|----------|-------------|
 | `GET` | `/quotes/latest?symbols=AAPL,TSLA` | Ultima cotizacion (cache Redis) |
-| `GET` | `/quotes/{symbol}` | Cotizacion detallada + cambio % |
+| `GET` | `/quotes/{symbol}` | Cotizacion detallada (price, bid, ask, change, changePct, volume, timestamp) |
 | `GET` | `/quotes/{symbol}/history` | Historico (parametros: from, to, interval) |
 | `GET` | `/market/hours?market=NYSE` | Horarios de mercado (abierto/cerrado/pre/post) |
-| `GET` | `/market/status` | Estado global de mercados |
-| `WS` | `/market/ws/quotes` | WebSocket tiempo real (STOMP over WS) |
+| `GET` | `/market/status` | Estado global de mercados (sin parametro) o estado de mercado especifico |
+| `WS` | `/market/ws/quotes` | WebSocket tiempo real (STOMP over WS, endpoint /app/quotes/**) |
+
+M4 es propietario de `mercado_db` con tablas: `HORARIO_MERCADO`, `FERIADO_MERCADO`. Los datos de cotizacion viven en caché Redis (no series en PostgreSQL v1.1). M4 valida simbolos contra M3 vía REST (`CatalogoRestClient`).
 
 ### Integracion Alpaca (Interno)
 
-```mermaid
-flowchart LR
-    ALPACA["Alpaca IEX Feed\n(WebSocket / REST)"]
-    ADAPTER["AlpacaMarketDataAdapter\n(WebClient + Resilience4j)"]
-    CACHE[("Redis Cache\nTTL: 1s - 1min\nKey: quote:{symbol}")]
-    M4_API["M4 REST API\n/quotes/**"]
-    WS["WebSocket\n/market/ws/quotes"]
+M4 implementa `MarketDataProvider` con Alpaca Market Data (IEX feed). Proveedor complementario intercambiable por configuración. Ningún otro servicio consume directamente la base o caché privado de M4; obtienen datos mediante su contrato.
 
-    ALPACA --> ADAPTER
-    ADAPTER --> CACHE
-    CACHE --> M4_API
-    ADAPTER --> WS
+### Eventos que Publica M4
 
-    classDef ext fill:#f2f2f2,stroke:#777;
-    classDef ada fill:#e8f1ff,stroke:#365f91;
-    classDef ch fill:#fff3d6,stroke:#b58b27;
-    classDef api fill:#ecfdf5,stroke:#10b981;
+| Evento | Routing Key | Payload | Consumidores |
+|--------|-------------|---------|--------------|
+| `MercadoAbierto` | `m4.mercado.abierto` | `{market, instant}` | M5, M8 |
+| `MercadoCerrado` | `m4.mercado.cerrado` | `{market, instant}` | M5, M8 |
+| `MercadoHorarioCambiado` | `m4.mercado.horario.cambiado` | `{market, cambios}` | M5, M8 |
 
-    class ALPACA ext;
-    class ADAPTER ada;
-    class CACHE ch;
-    class M4_API,WS api;
-```
+### Eventos que Consume M4
+
+| Evento | Origen | Accion |
+|--------|--------|--------|
+| `InstrumentoCreado` | M3 | Sincronizar catalogo local para validacion de simbolos |
+| `InstrumentoActualizado` | M3 | Actualizar metadatos cacheados |
 
 ---
 
 ## M5 - Ordenes y Ejecucion (`/api/v1/orders/**`, `/api/v1/executions/**`)
 
-### Flujo Critico: Compra/Venta (Saga Core)
-
-```mermaid
-sequenceDiagram
-    actor U as Usuario
-    participant GW as Gateway
-    participant M5 as M5 Ordenes
-    participant M2 as M2 Fondos
-    participant M6 as M6 Portafolio
-    participant ALPACA as Alpaca Paper
-    participant RMQ as RabbitMQ
-    participant M8 as M8 Notificaciones
-
-    U->>GW: POST /api/v1/orders {symbol, side, type, qty, price?, idempotencyKey}
-    GW->>M5: Forward
-    M5->>M5: Validar simbolo en M3 (cache local)
-    M5->>M2: POST /funds/reservations {orderId, userId, estimatedAmount}
-    M2-->>M5: 201 {reservationId}
-    M5->>M6: POST /positions/reservations {orderId, userId, symbol, qty}
-    M6-->>M5: 201 {reservationId}
-    M5->>M5: Crear Order (estado RESERVED)
-    M5->>ALPACA: POST /v2/orders {symbol, side, qty, type, time_in_force}
-    ALPACA-->>M5: OrderResponse {alpaca_id, status}
-    M5->>M5: Actualizar Order (estado SENT_TO_BROKER)
-    
-    par Webhook / Polling ejecucion
-        ALPACA-->>M5: Webhook execution_report (fill/partial_fill/rejected)
-        M5->>M5: Procesar ejecucion
-    end
-    
-    alt Ejecucion exitosa (FILL)
-        M5->>M2: POST /funds/reservations/{id}/confirm {executionId, amount}
-        M5->>M6: POST /positions/updates {execution}
-        M5->>M5: Order -> EXECUTED
-        M5->>RMQ: Publicar OrdenEjecutada
-    else Rechazada / Cancelada
-        M5->>M2: POST /funds/reservations/{id}/release {reason}
-        M5->>M6: POST /positions/reservations/{id}/release {reason}
-        M5->>M5: Order -> REJECTED/CANCELLED
-        M5->>RMQ: Publicar OrdenRechazada/OrdenCancelada
-    end
-
-    RMQ-->>M8: Consumir eventos orden
-    M8->>RESEND: Enviar confirmacion email
-    M8->>M8: Crear notificacion in-app
-
-    M5-->>GW: 201 {orderId, status}
-    GW-->>U: Response
-```
-
 ### Endpoints REST
 
 | Metodo | Endpoint | Descripcion |
 |--------|----------|-------------|
-| `POST` | `/orders` | Crear orden (idempotencyKey obligatorio) |
+| `POST` | `/orders` | Crear orden (Idempotency-Key obligatorio) |
 | `GET` | `/orders/{orderId}` | Detalle orden + ejecuciones |
 | `GET` | `/orders` | Listar ordenes usuario (filtros: status, symbol, date) |
 | `POST` | `/orders/{orderId}/cancel` | Cancelar orden pendiente |
 | `GET` | `/executions/{executionId}` | Detalle ejecucion |
 | `GET` | `/orders/{orderId}/fills` | Fills (ejecuciones parciales) |
+| `GET` | `/executions/summary` | Resumen G/P bruta, comisiones compra, comisiones venta (RF-65, RF-66) |
 
 ### Eventos que Publica M5
 
@@ -311,65 +212,63 @@ sequenceDiagram
 | `OrdenCancelada` | `m5.orden.cancelada` | `{orderId, reason}` | M2, M6, M8 |
 | `OrdenRechazada` | `m5.orden.rechazada` | `{orderId, reason, brokerError}` | M2, M6, M8 |
 
-### Eventos que Consume M5
-
-| Evento | Origen | Accion |
-|--------|--------|--------|
-| `FondosConfirmados` | M2 | Continuar saga |
-| `PosicionesActualizadas` | M6 | Confirmar saga |
-| `SuscripcionActivada` | M10 | Habilitar trading premium |
-
 ---
 
 ## M6 - Portafolio (`/api/v1/portfolio/**`, `/api/v1/positions/**`)
 
+### Endpoints REST
+
 | Metodo | Endpoint | Descripcion |
 |--------|----------|-------------|
 | `GET` | `/portfolio/{userId}` | Portafolio completo (posiciones + valoracion total) |
-| `GET` | `/positions/{userId}` | Lista posiciones (solo simbolos con qty > 0) |
+| `GET` | `/positions/{userId}` | Lista posiciones (qty > 0) |
 | `GET` | `/positions/{userId}/{symbol}` | Detalle posicion (qty, avgCost, currentPrice, P&L) |
 | `POST` | `/positions/reservations` | Reservar acciones para venta (M5) |
 | `POST` | `/positions/reservations/{id}/release` | Liberar reserva (M5) |
-| `POST` | `/positions/updates` | Actualizar tras ejecucion (M5) |
-| `GET` | `/portfolio/{userId}/performance` | Rendimiento historico (TWR, MWR) |
-
-### Eventos que Consume M6
-
-| Evento | Origen | Accion |
-|--------|--------|--------|
-| `OrdenEjecutada` | M5 | Actualizar posiciones (BUY: +qty, SELL: -qty) |
-| `PosicionesReservadas` | M5 (cmd) | Bloquear qty para venta |
+| `POST` | `/positions/updates` | Actualizar tras ejecucion (M5, idempotente) |
 
 ---
 
 ## M8 - Notificaciones y Alertas (`/api/v1/alerts/**`, `/api/v1/notifications/**`)
 
+### Endpoints REST
+
 | Metodo | Endpoint | Descripcion |
 |--------|----------|-------------|
-| `GET` | `/notifications` | Listar notificaciones usuario (paginado, filtros) |
-| `PATCH` | `/notifications/{id}/read` | Marcar como leida |
-| `POST` | `/alerts/price` | Crear alerta de precio (symbol, targetPrice, condition) |
-| `GET` | `/alerts/price` | Listar alertas usuario |
-| `DELETE` | `/alerts/price/{id}` | Eliminar alerta |
-| `POST` | `/notifications/test-email` | Enviar email de prueba (dev) |
+| `GET` | `/notifications?page=&size=&unreadOnly=` | Listar notificaciones usuario (paginado) |
+| `GET` | `/notifications/unread-count` | Contar no leidas |
+| `PATCH` | `/notifications/{id}/read` | Marcar como leida (idempotente) |
+| `GET` | `/notifications/preferences` | Consultar preferencias |
+| `PATCH` | `/notifications/preferences` | Modificar una preferencia |
+| `GET` | `/notifications/markets` | Mercados suscritos |
+| `POST` | `/notifications/markets/{market}` | Suscribirse a avisos de mercado |
+| `DELETE` | `/notifications/markets/{market}` | Desuscribirse |
+| `GET` | `/alerts/price` | Listar alertas de precio |
+| `POST` | `/alerts/price` | Crear alerta (Idempotency-Key obligatorio) |
+| `DELETE` | `/alerts/price/{id}` | Desactivar alerta propia |
 
 ### Eventos que Consume M8
 
-| Evento | Origen | Template Email | Notificacion In-App |
-|--------|--------|----------------|---------------------|
-| `UsuarioRegistrado` | M1 | Bienvenida + MFA | Si |
-| `OrdenCreada` | M5 | Confirmacion orden | Si |
-| `OrdenEjecutada` | M5 | Ejecucion + detalles | Si |
-| `OrdenCancelada` | M5 | Cancelacion | Si |
-| `OrdenRechazada` | M5 | Rechazo + motivo | Si |
-| `SuscripcionActivada` | M10 | Bienvenida Premium | Si |
-| `SuscripcionCancelada` | M10 | Fin suscripcion | Si |
-| `PagoFallido` | M10 | Reintento pago | Si |
-| `AlertaPrecioDisparada` | M8 (interno) | Alerta precio | Si |
+| Evento | Origen | Accion |
+|--------|--------|--------|
+| `UsuarioRegistrado` | M1 | Correo bienvenida + MFA (fuera del centro de notificaciones) |
+| `MFA Solicitado` | M1 | Correo codigo MFA |
+| `Verificacion Solicitada` | M1 | Correo verificacion |
+| `Recuperacion Solicitada` | M1 | Correo recuperacion |
+| `OrdenCreada` | M5 | Notificacion in-app |
+| `OrdenEjecutada` | M5 | Notificacion in-app + email |
+| `OrdenCancelada` | M5 | Notificacion in-app |
+| `OrdenRechazada` | M5 | Notificacion in-app |
+| `MercadoAbierto` | M4 | Aviso a suscritos |
+| `MercadoCerrado` | M4 | Aviso a suscritos |
+| `SuscripcionActivada` | M10 | Habilitar alertas premium |
+| `SuscripcionCancelada` | M10 | Desactivar alertas premium |
 
 ---
 
 ## M10 - Suscripciones y Pagos (`/api/v1/billing/**`, `/api/v1/subscriptions/**`)
+
+### Endpoints REST
 
 | Metodo | Endpoint | Descripcion |
 |--------|----------|-------------|
@@ -377,8 +276,9 @@ sequenceDiagram
 | `POST` | `/subscriptions` | Crear suscripcion (Stripe Checkout Session) |
 | `GET` | `/subscriptions/me` | Suscripcion actual usuario |
 | `POST` | `/subscriptions/{id}/cancel` | Cancelar suscripcion |
-| `POST` | `/billing/webhook/stripe` | **Webhook Stripe** (firma verificada) |
+| `POST` | `/billing/webhook/stripe` | Webhook Stripe (firma verificada) |
 | `GET` | `/billing/invoices` | Facturas usuario |
+| `GET` | `/internal/subscriptions/{userId}/entitlement` | Verificar premium activo (para M8) |
 
 ### Eventos que Publica M10
 
@@ -390,33 +290,20 @@ sequenceDiagram
 
 ---
 
-## Esquema de Eventos Comun (acciones-common)
+## Esquema de Eventos Comun
 
 ```java
-// Evento base
-record DomainEvent(
-    String eventId,           // UUID
-    String eventType,         // Nombre completo: m5.orden.ejecutada
+// Sobre del evento (JSON en mensaje AMQP)
+record DomainEventEnvelope(
+    String eventId,           // UUID estable
+    String eventType,         // m5.orden.ejecutada
     Instant occurredAt,       // ISO-8601 UTC
-    String aggregateId,       // ID de la entidad raiz (orderId, userId)
-    String correlationId,     // Para trazar saga completa
-    Map<String, Object> payload // Payload tipado por evento
+    String source,            // m1, m2, m3, m4, m5, m8, m10
+    Map<String, Object> payload // Datos del contrato
 )
 
-// Ejemplos payloads tipados
-record OrdenEjecutadaPayload(
-    Long orderId,
-    String executionId,
-    List<Fill> fills,         // {price, qty, timestamp}
-    BigDecimal totalAmount,
-    String currency
-) implements DomainEventPayload
-
-record UsuarioRegistradoPayload(
-    Long userId,
-    String email,
-    String tipoUsuario        // INVERSIONISTA, COMISIONISTA, etc.
-) implements DomainEventPayload
+// Ejemplo: m2.movimiento.creado
+{ "eventId": "uuid", "eventType": "m2.movimiento.creado", "occurredAt": "2026-11-16T16:00:00Z", "source": "m2", "payload": { "movementId": 10, "userId": 42, "type": "DEBITO_COMPRA", "amount": 1500.00, "balance": 3500.00 } }
 ```
 
 ---
@@ -427,11 +314,11 @@ record UsuarioRegistradoPayload(
 |------------|-------|
 | **Versionado** | `/api/v1/` en path. Cambios breaking -> `/api/v2/` |
 | **Idempotencia** | Header `Idempotency-Key` obligatorio en POST/PATCH mutantes |
-| **Paginacion** | `page` (0-based), `size` (default 20, max 100), response: `Page<T>` |
-| **Filtros** | Query params: `filter[field]=value`, `sort=field,asc` |
+| **Paginacion** | `page` (0-based), `size` (default 20, max 100) |
 | **Errores** | RFC 7807 ProblemDetail: `{timestamp, status, error, message, path, traceId}` |
 | **Trazabilidad** | Header `X-Correlation-ID` propagado en toda la cadena |
 | **Seguridad** | JWT Bearer token en `Authorization` (excepto `/auth/**`, `/actuator/**`) |
+| **Eventos** | Exchange topic durable `acciones.ud`. No deserializacion Java insegura. |
 
 ---
 
@@ -440,14 +327,6 @@ record UsuarioRegistradoPayload(
 Cada servicio expone:
 - `GET /v3/api-docs` -> JSON OpenAPI 3.1
 - `GET /swagger-ui.html` -> UI interactiva
-
-Generar cliente TypeScript:
-```bash
-npx @openapitools/openapi-generator-cli generate \
-  -i http://localhost:8081/v3/api-docs \
-  -g typescript-axios \
-  -o ./frontend/src/api/m1
-```
 
 ---
 

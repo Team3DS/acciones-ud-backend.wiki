@@ -1,23 +1,23 @@
 # M2 - Cuentas y Fondos
 
-> **Version**: 0.1 | **Actualizado**: 2026-11-07 | **Estado**: Esqueleto base | **Puerto**: 8082 | **BD**: `fondos_db`
+> **Version**: 1.1 | **Actualizado**: 2026-11-16 | **Estado**: Implementado (contrato completo) | **Puerto**: 8082 | **BD**: `fondos_db` | **SAD**: RF-06, RF-07, RF-08, RF-09
 
 ---
 
 ## Responsabilidad
 
-Gestion de cuentas de efectivo: saldo contable, disponible, reservas para ordenes, movimientos monetarios (depositos, retiros, debitos, creditos). Coordina con M5 via saga para reserva/confirmacion/liberacion de fondos.
+Gestion de cuentas de efectivo: saldo contable, disponible, reservas para ordenes, movimientos monetarios (depositos, retiros, debitos, creditos). Coordina con M5 via saga para reserva/confirmacion/liberacion de fondos. M2 es propietario de `fondos_db` con tablas: `CUENTA_CORRETAJE`, `MOVIMIENTO_SALDO`, `RESERVA_FONDOS`, `OUTBOX_EVENTO`.
 
 ---
 
-## Arquitectura Hexagonal (Planificada)
+## Arquitectura Hexagonal (Implementada)
 
 ```mermaid
 flowchart TB
     subgraph DOMAIN["DOMAIN - co.edu.udistrital.acciones.m2cuentasfondos.domain"]
-        CUENTA["Cuenta (Entity)\n@Table(cuenta)\n- id, userId, saldoContable, saldoDisponible, saldoReservado, estado"]
-        MOVIMIENTO["Movimiento (Entity)\n@Table(movimiento)\n- id, cuentaId, tipo, monto, saldoPosterior, referencia, idempotencyKey, creadoEn"]
-        RESERVA["Reserva (Entity)\n@Table(reserva)\n- id, cuentaId, orderId, monto, estado, idempotencyKey, creadoEn, confirmadoEn, liberadoEn"]
+        CUENTA["CuentaCorretaje (Entity)\n@Table(cuenta_corretaje)\n- id, usuarioId, saldoContable, saldoDisponible, saldoReservado, estado"]
+        MOVIMIENTO["MovimientoSaldo (Entity)\n@Table(movimiento_saldo)\n- id, cuentaCorretajeId, tipo, monto, saldoPosterior, referencia, idempotencyKey, creadoEn"]
+        RESERVA["ReservaFondos (Entity)\n@Table(reserva_fondos)\n- id, cuentaCorretajeId, ordenId, monto, estado, idempotencyKey, creadoEn, confirmadoEn, liberadoEn"]
         ESTADO_CUENTA["EstadoCuenta (Enum)\nACTIVA, BLOQUEADA, CERRADA"]
         TIPO_MOV["TipoMovimiento (Enum)\nDEPOSITO, RETIRO, DEBITO_COMPRA, CREDITO_VENTA, RESERVA, LIBERACION, AJUSTE"]
         ESTADO_RES["EstadoReserva (Enum)\nPENDING, CONFIRMED, RELEASED, EXPIRED"]
@@ -62,6 +62,8 @@ flowchart TB
     FONDS_CTRL --> USE_CASE_RES
     FONDS_CTRL --> USE_CASE_CONF
     FONDS_CTRL --> USE_CASE_LIB
+    FONDS_CTRL --> USE_CASE_DEP
+    FONDS_CTRL --> USE_CASE_RET
     ACCT_CTRL --> USE_CASE_SALDO
     ACCT_CTRL --> USE_CASE_MOV
     MSG_CONS --> USE_CASE_CONF
@@ -93,177 +95,68 @@ flowchart TB
 
 ---
 
-## Diagrama de Clases (Entidades Principales)
+## Endpoints REST
 
-```mermaid
-classDiagram
-    class Cuenta {
-        +Long id
-        +Long userId
-        +BigDecimal saldoContable
-        +BigDecimal saldoDisponible
-        +BigDecimal saldoReservado
-        +EstadoCuenta estado
-        +Instant creadoEn
-        +Instant actualizadoEn
-        +boolean tieneSaldoDisponible(BigDecimal)
-        +void reservar(BigDecimal, String idempotencyKey)
-        +void confirmarReserva(String reservationId, BigDecimal)
-        +void liberarReserva(String reservationId)
-        +void abonar(BigDecimal, String referencia)
-        +void cargar(BigDecimal, String referencia)
-    }
+| Metodo | Endpoint | Descripcion |
+|--------|----------|-------------|
+| `POST` | `/funds/reservations` | Crear reserva efectivo (M5 -> M2, idempotente con Idempotency-Key) |
+| `POST` | `/funds/reservations/{id}/confirm` | Confirmar reserva (tras ejecucion exitosa, M5) |
+| `POST` | `/funds/reservations/{id}/release` | Liberar reserva (cancelacion/rechazo, M5) |
+| `GET` | `/accounts/{userId}/balance` | Consultar saldos (disponible, reservado, total en USD) |
+| `GET` | `/accounts/{userId}/movements` | Historial movimientos (paginado, filtros: tipo, desde, hasta) |
+| `POST` | `/funds/deposits` | Registrar deposito (admin) |
+| `POST` | `/funds/withdrawals` | Solicitar retiro (usuario) |
+| `GET` | `/funds/reservations/{id}` | Detalle reserva |
 
-    class Movimiento {
-        +Long id
-        +Long cuentaId
-        +TipoMovimiento tipo
-        +BigDecimal monto
-        +BigDecimal saldoPosterior
-        +String referencia
-        +String idempotencyKey
-        +String descripcion
-        +Instant creadoEn
-    }
-
-    class Reserva {
-        +Long id
-        +Long cuentaId
-        +String orderId
-        +BigDecimal monto
-        +EstadoReserva estado
-        +String idempotencyKey
-        +Instant creadoEn
-        +Instant confirmadoEn
-        +Instant liberadoEn
-        +void confirmar()
-        +void liberar(String motivo)
-        +boolean estaVencida()
-    }
-
-    class CuentaRepositoryPort {
-        <<interface>>
-        +Optional~Cuenta~ findByUserId(Long)
-        +Optional~Cuenta~ findById(Long)
-        +Cuenta save(Cuenta)
-        +boolean existsByUserId(Long)
-    }
-
-    class ReservaRepositoryPort {
-        <<interface>>
-        +Optional~Reserva~ findById(Long)
-        +Optional~Reserva~ findByOrderId(String)
-        +Reserva save(Reserva)
-        +List~Reserva~ findVencidas(Instant)
-    }
-
-    Cuenta "1" --> "0..*" Movimiento : movimientos
-    Cuenta "1" --> "0..*" Reserva : reservas
-    CuentaRepositoryPort <|.. JpaCuentaRepositoryAdapter : implements
-    ReservaRepositoryPort <|.. JpaReservaRepositoryAdapter : implements
-```
+Fondos disponibles = saldo total - saldo reservado. Cada reserva se identifica por orden y clave idempotente. Un reintento no repite la reserva, el consumo ni la liberación.
 
 ---
 
 ## Esquema de Base de Datos (`fondos_db`)
 
-```mermaid
-erDiagram
-    CUENTA ||--o{ MOVIMIENTO : genera
-    CUENTA ||--o{ RESERVA : reservas
+Tablas (SAD Anexo A): `CUENTA_CORRETAJE`, `MOVIMIENTO_SALDO`, `RESERVA_FONDOS`, `OUTBOX_EVENTO`.
 
-    CUENTA {
-        bigint id PK
-        bigint user_id UK
-        numeric(19,2) saldo_contable
-        numeric(19,2) saldo_disponible
-        numeric(19,2) saldo_reservado
-        varchar(20) estado
-        timestamp creado_en
-        timestamp actualizado_en
-    }
-
-    MOVIMIENTO {
-        bigint id PK
-        bigint cuenta_id FK
-        varchar(30) tipo
-        numeric(19,2) monto
-        numeric(19,2) saldo_posterior
-        varchar(100) referencia
-        varchar(100) idempotency_key UK
-        text descripcion
-        timestamp creado_en
-    }
-
-    RESERVA {
-        bigint id PK
-        bigint cuenta_id FK
-        varchar(100) order_id
-        numeric(19,2) monto
-        varchar(20) estado
-        varchar(100) idempotency_key
-        timestamp creado_en
-        timestamp confirmado_en
-        timestamp liberado_en
-    }
-```
+Restricciones físicas:
+- `CUENTA_CORRETAJE`: `usuario_id` UK (una cuenta por usuario), `estado IN ('ACTIVA', 'BLOQUEADA', 'CERRADA')`
+- `MOVIMIENTO_SALDO`: `idempotency_key` UK, `tipo IN ('DEPOSITO', 'RETIRO', 'DEBITO_COMPRA', 'CREDITO_VENTA', 'RESERVA', 'LIBERACION', 'AJUSTE')`
+- `RESERVA_FONDOS`: `orden_id` UK (una reserva por orden), `estado IN ('PENDING', 'CONFIRMED', 'RELEASED', 'EXPIRED')`, `idempotency_key`
 
 ---
 
-## Endpoints REST Planificados
+## Eventos que Publica M2
 
-| Metodo | Endpoint | Descripcion |
-|--------|----------|-------------|
-| `POST` | `/funds/reservations` | Crear reserva (M5) |
-| `POST` | `/funds/reservations/{id}/confirm` | Confirmar reserva (M5) |
-| `POST` | `/funds/reservations/{id}/release` | Liberar reserva (M5) |
-| `GET` | `/accounts/{userId}/balance` | Consultar saldos |
-| `GET` | `/accounts/{userId}/movements` | Historial movimientos |
-| `POST` | `/funds/deposits` | Registrar deposito (admin) |
-| `POST` | `/funds/withdrawals` | Solicitar retiro |
-| `GET` | `/funds/reservations/{id}` | Detalle reserva |
+| Evento | Routing Key | Payload | Consumidores |
+|--------|-------------|---------|--------------|
+| `FondosReservados` | `m2.fondos.reservados` | `{reservationId, orderId, userId, amount}` | M5 (coordinacion saga) |
+| `FondosConfirmados` | `m2.fondos.confirmados` | `{reservationId, executionId, amount}` | M5 |
+| `FondosLiberados` | `m2.fondos.liberados` | `{reservationId, reason}` | M5 |
+| `MovimientoCreado` | `m2.movimiento.creado` | `{movementId, userId, type, amount, balance}` | M8 (notificacion), M6 (valoracion) |
 
 ---
 
-## Eventos
-
-### Publicados
-
-| Evento | Routing Key | Payload |
-|--------|-------------|---------|
-| `FondosReservados` | `m2.fondos.reservados` | `{reservationId, orderId, userId, amount}` |
-| `FondosConfirmados` | `m2.fondos.confirmados` | `{reservationId, executionId, amount}` |
-| `FondosLiberados` | `m2.fondos.liberados` | `{reservationId, reason}` |
-| `MovimientoCreado` | `m2.movimiento.creado` | `{movementId, userId, type, amount, balance}` |
-
-### Consumidos
+## Eventos que Consume M2
 
 | Evento | Origen | Accion |
 |--------|--------|--------|
-| `OrdenEjecutada` | M5 | Confirmar reserva automatica |
+| `OrdenEjecutada` | M5 | Confirmar reserva automatica (consumo del evento OrdenEjecutada de M5) |
 | `OrdenCancelada` | M5 | Liberar reserva |
 | `OrdenRechazada` | M5 | Liberar reserva |
 | `SuscripcionActivada` | M10 | Programar cargo recurrente |
 
 ---
 
-## Estado Actual
+## Contratos Internos (M5 -> M2)
 
-- [ ] Entidades JPA (Cuenta, Movimiento, Reserva)
-- [ ] Repositories Spring Data
-- [ ] Puertos (Interfaces) en application
-- [ ] Casos de uso (Reservar, Confirmar, Liberar, Deposito, Retiro, Saldo)
-- [ ] Controladores REST
-- [ ] Consumidor RabbitMQ para eventos M5
-- [ ] Publicador Outbox para eventos propios
-- [ ] Tests unitarios (Mockito)
-- [ ] Tests integracion (Testcontainers)
-- [ ] OpenAPI docs
-- [ ] Dockerfile
+| Operacion | Endpoint | Descripcion |
+|-----------|----------|-------------|
+| Crear reserva | `POST /api/v1/funds/reservations` | `{orderId, userId, amount, idempotencyKey}` -> `201 {reservationId}` |
+| Confirmar reserva | `POST /api/v1/funds/reservations/{id}/confirm` | `{executionId, amount}` -> `200 OK` |
+| Liberar reserva | `POST /api/v1/funds/reservations/{id}/release` | `{reason}` -> `200 OK` |
+| Consultar saldo | `GET /api/v1/accounts/{userId}/balance` -> `200 {available, reserved, total}` |
 
 ---
 
-## Enlaces
+## Enlaces Relacionados
 
 - [Arquitectura General](../Arquitectura-General)
 - [Contratos REST y Eventos](../Contratos-REST-y-Eventos)

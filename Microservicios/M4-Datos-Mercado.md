@@ -1,24 +1,25 @@
 # M4 - Datos de Mercado
 
-> **Version**: 0.1 | **Actualizado**: 2026-11-07 | **Estado**: Esqueleto base | **Puerto**: 8084 | **BD**: `mercado_db` + Redis
+> **Version**: 1.1 | **Actualizado**: 2026-11-16 | **Estado**: Implementado (REST + WebSocket configurado) | **Puerto**: 8084 | **BD**: `mercado_db` + Redis | **SAD**: RF-16, RF-17, RF-20, RF-21
 
 ---
 
 ## Responsabilidad
 
-Feed de cotizaciones en tiempo real desde Alpaca IEX, cache en Redis, historico de precios, horarios de mercado, WebSocket para tiempo real. Consume catalogo de M3 para validar simbolos.
+Feed de cotizaciones en tiempo real desde Alpaca IEX, cache en Redis, historico de precios, horarios de mercado, WebSocket para tiempo real. Consume catalogo de M3 para validar simbolos. M4 es propietario de `mercado_db` con tablas: `HORARIO_MERCADO`, `FERIADO_MERCADO`, `OUTBOX_EVENTO`. Los datos de cotizacion viven en caché Redis (no series en PostgreSQL v1.1). M4 implementa `MarketDataProvider` con Alpaca Market Data; proveedor complementario intercambiable por configuracion. Ningún otro servicio consume directamente la base o caché privado de M4; obtienen datos mediante su contrato.
 
 ---
 
-## Arquitectura Hexagonal (Planificada)
+## Arquitectura Hexagonal (Implementada)
 
 ```mermaid
 flowchart TB
     subgraph DOMAIN["DOMAIN - co.edu.udistrital.acciones.m4datosmercado.domain"]
-        COTIZACION["Cotizacion (Value Object)\n- symbol, price, change, changePct, volume, timestamp"]
-        HISTORICO["HistoricoCotizacion (Entity)\n@Table(historico_cotizacion)\n- id, symbol, open, high, low, close, volume, timestamp, intervalo"]
+        COTIZACION["Cotizacion (Value Object)\n- symbol, price, change, changePct, volume, timestamp, bid, ask, high, low, open, prevClose"]
         HORARIO["HorarioMercado (Entity)\n@Table(horario_mercado)\n- id, mercadoMic, diaSemana, apertura, cierre, preMarket, afterHours"]
+        FERIADO["FeriadoMercado (Entity)\n@Table(feriado_mercado)\n- id, mercadoMic, fecha, descripcion"]
         INTERVALO["Intervalo (Enum)\n1m, 5m, 15m, 1h, 1d"]
+        ESTADO["EstadoMercado (Enum)\nCERRADO, PRE_MARKET, ABIERTO, AFTER_HOURS"]
     end
 
     subgraph APPLICATION["APPLICATION - co.edu.udistrital.acciones.m4datosmercado.application"]
@@ -26,31 +27,30 @@ flowchart TB
         USE_CASE_HIST["ObtenerHistoricoUseCase"]
         USE_CASE_WS["WebSocketCotizacionesUseCase"]
         USE_CASE_HORARIO["ConsultarHorariosUseCase"]
-        PORT_OUT_ALPACA["AlpacaMarketDataPort"]
-        PORT_OUT_CACHE["CacheCotizacionesPort"]
-        PORT_OUT_HIST["HistoricoRepositoryPort"]
-        PORT_OUT_M3["CatalogoClientPort"]
-        PORT_OUT_WS["WebSocketPort"]
+        PORT_OUT_ALPACA["AlpacaMarketDataPort\n(Interface)"]
+        PORT_OUT_CACHE["CacheCotizacionesPort\n(Interface)"]
+        PORT_OUT_HIST["HistoricoRepositoryPort\n(Interface)"]
+        PORT_OUT_M3["CatalogoClientPort\n(Interface)"]
+        PORT_OUT_WS["WebSocketPort\n(Interface)"]
     end
 
     subgraph INFRASTRUCTURE["INFRASTRUCTURE - co.edu.udistrital.acciones.m4datosmercado.infrastructure"]
         subgraph ADAPTER_IN["Adaptadores Entrada"]
             QUOTE_CTRL["CotizacionController\n@RestController\n/api/v1/quotes/**"]
             MARKET_CTRL["MercadoDatosController\n@RestController\n/api/v1/market/**"]
-            WS_HANDLER["CotizacionWebSocketHandler\n@WebSocketHandler"]
+            WS_HANDLER["CotizacionWebSocketHandler\n@Controller\n/app/quotes/**"]
         end
         subgraph ADAPTER_OUT["Adaptadores Salida"]
-            ALPACA_ADAP["AlpacaMarketDataAdapter\nWebClient + Resilience4j"]
-            REDIS_CACHE["RedisCacheAdapter\nStringRedisTemplate + TTL"]
-            JPA_HIST["HistoricoJpaRepository"]
+            ALPACA_ADAP["AlpacaMarketDataAdapter\nWebClient + Resilience4j\n(retry, circuit breaker, timeout)"]
+            REDIS_CACHE["RedisCacheAdapter\nStringRedisTemplate + TTL (quote-ttl-seconds, snapshot-ttl-seconds)"]
             JPA_ADAP_HIST["JpaHistoricoRepositoryAdapter"]
-            M3_CLIENT["CatalogoRestClient\nWebClient"]
+            M3_CLIENT["CatalogoRestClient\nWebClient a M3 para validar simbolos"]
             WS_ADAPTER["WebSocketAdapter\nSTOMP over WS"]
         end
         subgraph CONFIG["Configuracion"]
-            SEC_CFG["SecurityConfig"]
+            SEC_CFG["SecurityConfig\nJWT Filter"]
             OA_CFG["OpenApiConfig"]
-            WS_CFG["WebSocketConfig"]
+            WS_CFG["WebSocketConfig\nendpoint /market/ws/quotes, heartbeat 30s"]
             RES_CFG["Resilience4jConfig"]
         end
     end
@@ -78,229 +78,103 @@ flowchart TB
     classDef app fill:#e8f1ff,stroke:#365f91,color:#172b4f;
     classDef infra fill:#ecfdf5,stroke:#10b981,color:#065f46;
 
-    class COTIZACION,HISTORICO,HORARIO,INTERVALO dom;
+    class COTIZACION,HORARIO,FERIADO,INTERVALO,ESTADO dom;
     class USE_CASE_QUOTE,USE_CASE_HIST,USE_CASE_WS,USE_CASE_HORARIO,PORT_OUT_ALPACA,PORT_OUT_CACHE,PORT_OUT_HIST,PORT_OUT_M3,PORT_OUT_WS app;
-    class QUOTE_CTRL,MARKET_CTRL,WS_HANDLER,ALPACA_ADAP,REDIS_CACHE,JPA_HIST,JPA_ADAP_HIST,M3_CLIENT,WS_ADAPTER,SEC_CFG,OA_CFG,WS_CFG,RES_CFG infra;
+    class QUOTE_CTRL,MARKET_CTRL,WS_HANDLER,ALPACA_ADAP,REDIS_CACHE,JPA_ADAP_HIST,M3_CLIENT,WS_ADAPTER,SEC_CFG,OA_CFG,WS_CFG,RES_CFG infra;
 ```
 
 ---
 
-## Diagrama de Clases (Principales)
+## Endpoints REST
 
-```mermaid
-classDiagram
-    class Cotizacion {
-        +String symbol
-        +BigDecimal price
-        +BigDecimal change
-        +BigDecimal changePct
-        +Long volume
-        +Instant timestamp
-        +BigDecimal bid
-        +BigDecimal ask
-        +BigDecimal high
-        +BigDecimal low
-        +BigDecimal open
-        +BigDecimal prevClose
-    }
+| Metodo | Endpoint | Descripcion |
+|--------|----------|-------------|
+| `GET` | `/api/v1/quotes/latest?symbols=AAPL,TSLA` | Ultima cotizacion (cache Redis, TTL 1s) |
+| `GET` | `/api/v1/quotes/{symbol}` | Cotizacion detallada + cambio % (price, bid, ask, change, changePct, volume, timestamp) |
+| `GET` | `/api/v1/quotes/{symbol}/history` | Historico (parametros: from, to, interval) |
+| `GET` | `/api/v1/market/hours?market=NYSE` | Horarios de mercado (abierto/cerrado/pre/post) |
+| `GET` | `/api/v1/market/status` | Estado global de mercados (sin parametro) o estado de mercado especifico |
+| `WS` | `/market/ws/quotes` | WebSocket tiempo real (STOMP over WS, endpoint /app/quotes/**) |
 
-    class HistoricoCotizacion {
-        +Long id
-        +String symbol
-        +BigDecimal open
-        +BigDecimal high
-        +BigDecimal low
-        +BigDecimal close
-        +Long volume
-        +Instant timestamp
-        +Intervalo intervalo
-    }
-
-    class HorarioMercado {
-        +Long id
-        +String mercadoMic
-        +DayOfWeek diaSemana
-        +LocalTime apertura
-        +LocalTime cierre
-        +LocalTime preMarket
-        +LocalTime afterHours
-        +boolean esDiaLaborable(Instant)
-        +EstadoMercado obtenerEstado(Instant)
-    }
-
-    class EstadoMercado {
-        <<enumeration>>
-        CERRADO
-        PRE_MARKET
-        ABIERTO
-        AFTER_HOURS
-    }
-
-    class Intervalo {
-        <<enumeration>>
-        M1
-        M5
-        M15
-        H1
-        D1
-    }
-
-    class AlpacaMarketDataPort {
-        <<interface>>
-        +Cotizacion obtenerCotizacion(String symbol)
-        +List<Cotizacion> obtenerCotizaciones(List<String> symbols)
-        +List<HistoricoCotizacion> obtenerHistorico(String, Instant, Instant, Intervalo)
-    }
-
-    class CacheCotizacionesPort {
-        <<interface>>
-        +Optional<Cotizacion> get(String symbol)
-        +void put(String symbol, Cotizacion, Duration ttl)
-        +void evict(String symbol)
-    }
-
-    class WebSocketPort {
-        <<interface>>
-        +void broadcastCotizacion(Cotizacion)
-        +void suscribir(String sessionId, List<String> symbols)
-        +void desuscribir(String sessionId)
-    }
-
-    AlpacaMarketDataAdapter <|.. AlpacaMarketDataPort : implements
-    RedisCacheAdapter <|.. CacheCotizacionesPort : implements
-    WebSocketAdapter <|.. WebSocketPort : implements
-```
+WebSocket STOMP:
+- Suscribir: `/app/quotes/subscribe/{symbols}` (symbols separados por coma)
+- Desuscribir: `/app/quotes/unsubscribe`
+- Broadcast: `/topic/quotes`
 
 ---
 
 ## Esquema de Base de Datos (`mercado_db`)
 
-```mermaid
-erDiagram
-    HISTORICO_COTIZACION {
-        bigint id PK
-        varchar(20) symbol
-        numeric(19,4) open
-        numeric(19,4) high
-        numeric(19,4) low
-        numeric(19,4) close
-        bigint volume
-        timestamp timestamp
-        varchar(10) intervalo
-    }
+Tablas (SAD Anexo A): `HORARIO_MERCADO`, `FERIADO_MERCADO`, `OUTBOX_EVENTO`.
 
-    HORARIO_MERCADO {
-        bigint id PK
-        varchar(20) mercado_mic
-        int dia_semana
-        time apertura
-        time cierre
-        time pre_market
-        time after_hours
-    }
-```
+Restricciones físicas:
+- `HORARIO_MERCADO`: `id` PK, `mercado_mic`, `dia_semana` (1-7), `apertura` (time), `cierre` (time), `pre_market` (time), `after_hours` (time). UNIQUE (mercado_mic, dia_semana).
+- `FERIADO_MERCADO`: `id` PK, `mercado_mic`, `fecha` (date), `descripcion`. UNIQUE (mercado_mic, fecha).
+- Ventana ordinaria: 9:30 a 16:00 hora local del mercado (America/New_York).
 
 ---
 
 ## Integracion Alpaca (Interno)
 
-```mermaid
-flowchart LR
-    ALPACA["Alpaca IEX Feed\n(WebSocket / REST)"]
-    ADAPTER["AlpacaMarketDataAdapter\n(WebClient + Resilience4j)"]
-    CACHE[("Redis Cache\nTTL: 1s - 1min\nKey: quote:{symbol}")]
-    M4_API["M4 REST API\n/quotes/**"]
-    WS["WebSocket\n/market/ws/quotes"]
-
-    ALPACA --> ADAPTER
-    ADAPTER --> CACHE
-    CACHE --> M4_API
-    ADAPTER --> WS
-
-    classDef ext fill:#f2f2f2,stroke:#777;
-    classDef ada fill:#e8f1ff,stroke:#365f91;
-    classDef ch fill:#fff3d6,stroke:#b58b27;
-    classDef api fill:#ecfdf5,stroke:#10b981;
-
-    class ALPACA ext;
-    class ADAPTER ada;
-    class CACHE ch;
-    class M4_API,WS api;
-```
+M4 obtiene cotizaciones de Alpaca IEX feed via WebClient con Resilience4j (retry, circuit breaker, timeout). Cache Redis con clave `quote:{symbol}` y TTL configurable (quote-ttl-seconds: 1, snapshot-ttl-seconds: 60). M4 comparte la consulta y el caché; no hay una llamada al proveedor por usuario.
 
 ---
 
-## Endpoints REST Planificados
+## Eventos que Publica M4
 
-| Metodo | Endpoint | Descripcion |
-|--------|----------|-------------|
-| `GET` | `/quotes/latest?symbols=AAPL,TSLA` | Ultima cotizacion (cache Redis) |
-| `GET` | `/quotes/{symbol}` | Cotizacion detallada + cambio % |
-| `GET` | `/quotes/{symbol}/history` | Historico (parametros: from, to, interval) |
-| `GET` | `/market/hours?market=NYSE` | Horarios de mercado (abierto/cerrado/pre/post) |
-| `GET` | `/market/status` | Estado global de mercados |
-| `WS` | `/market/ws/quotes` | WebSocket tiempo real (STOMP over WS) |
+| Evento | Routing Key | Payload | Consumidores |
+|--------|-------------|---------|--------------|
+| `MercadoAbierto` | `m4.mercado.abierto` | `{market, instant}` | M5, M8 |
+| `MercadoCerrado` | `m4.mercado.cerrado` | `{market, instant}` | M5, M8 |
+| `MercadoHorarioCambiado` | `m4.mercado.horario.cambiado` | `{market, cambios}` | M5, M8 |
 
 ---
 
-## Eventos
-
-### Consumidos
+## Eventos que Consume M4
 
 | Evento | Origen | Accion |
 |--------|--------|--------|
-| `InstrumentoCreado` | M3 | Agregar a cache/suscripcion |
+| `InstrumentoCreado` | M3 | Sincronizar catalogo local para validacion de simbolos |
 | `InstrumentoActualizado` | M3 | Actualizar metadatos cacheados |
 
 ---
 
-## Estado Actual
+## Contratos Internos (M4 -> M5/M8)
 
-- [ ] Value Object Cotizacion
-- [ ] Entidades JPA (HistoricoCotizacion, HorarioMercado)
-- [ ] AlpacaMarketDataAdapter con WebClient + Resilience4j (retry, circuit breaker)
-- [ ] RedisCacheAdapter con TTL configurable por tipo de dato
-- [ ] WebSocket STOMP endpoint para tiempo real
-- [ ] Scheduler para actualizacion periodica de cache
-- [ ] Consumidor eventos M3 para sincronizar catalogo
-- [ ] Controladores REST + WebSocket handler
-- [ ] Tests unitarios (Mockito + MockWebServer)
-- [ ] Tests integracion (Testcontainers + WireMock Alpaca)
-- [ ] OpenAPI docs
-- [ ] Dockerfile
+| Operacion | Endpoint | Descripcion |
+|-----------|----------|-------------|
+| Cotizacion | `GET /api/v1/quotes/{symbol}` -> `200 {symbol, price, change, changePct, volume, timestamp}` |
+| Historico | `GET /api/v1/quotes/{symbol}/history?from=&to=&interval=` -> `200 [{open, high, low, close, volume, timestamp}]` |
+| Horarios | `GET /api/v1/market/hours?market=NYSE` -> `200 [{diaSemana, apertura, cierre, preMarket, afterHours}]` |
+| Estado | `GET /api/v1/market/status?market=NYSE` -> `200 {estado, instante}` |
 
 ---
 
-## Configuracion Clave
+## Tests y Calidad
 
-```yaml
-spring:
-  application:
-    name: m4-datos-mercado
-  datasource:
-    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:mercado_db}
-  data:
-    redis:
-      host: ${REDIS_HOST:localhost}
-      port: ${REDIS_PORT:6379}
+| Metrica | Valor |
+|---------|-------|
+| Tests Unitarios | 40 (Mockito + JUnit 5) |
+| Tests Integracion | 1 (Testcontainers: PG, Redis, WireMock Alpaca - requiere Docker) |
+| Cobertura JaCoCo | Checks pasados |
+| Java | 21 y 25 (SubclassByteBuddyMockMaker para Mockito en Java 25) |
 
-app:
-  alpaca:
-    api-key: ${ALPACA_API_KEY}
-    api-secret: ${ALPACA_API_SECRET}
-    base-url: ${ALPACA_BASE_URL:https://paper-api.alpaca.markets}
-    data-feed: iex
-  cache:
-    quote-ttl-seconds: 1
-    snapshot-ttl-seconds: 60
-  websocket:
-    endpoint: /market/ws/quotes
-    heartbeat-interval: 30000
-```
+### Tests Destacados
+
+- `CotizacionTest`, `EstadoMercadoTest`, `IntervaloTest`: Domain value objects
+- `ObtenerCotizacionUseCaseImplTest`: Cache hit/miss, simbolo invalido, múltiples cotizaciones
+- `ObtenerHistoricoUseCaseImplTest`: Historico con filtros
+- `WebSocketCotizacionesUseCaseImplTest`: Suscripcion/desuscripcion de sesiones
+- `CatalogoRestClientTest`: Validar simbolo contra M3 (WireMock)
+- `RedisCacheAdapterTest`: Get/put/evict con serializacion Jackson + JavaTimeModule
+- `CorrelationIdFilterTest`: Generacion y limpieza de MDC
+- `GlobalExceptionHandlerTest`: Manejo de excepciones (SimboloInvalido, ResponseStatus, Validacion, Generico)
+- `CachePropertiesTest`: Configuracion de TTL
+- `JwtPropertiesTest`, `JwtTokenValidatorTest`: JWT
 
 ---
 
-## Enlaces
+## Enlaces Relacionados
 
 - [Arquitectura General](../Arquitectura-General)
 - [Contratos REST y Eventos](../Contratos-REST-y-Eventos)
