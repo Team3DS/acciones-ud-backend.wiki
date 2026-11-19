@@ -41,9 +41,9 @@ flowchart TB
 
     subgraph INFRASTRUCTURE["INFRASTRUCTURE - co.edu.udistrital.acciones.m10suscripcionespagos.infrastructure"]
         subgraph ADAPTER_IN["Adaptadores Entrada"]
-            BILL_CTRL["BillingController\n@RestController\n/api/v1/billing/**"]
+            BILL_CTRL["BillingController\n@RestController\n/api/v1/payments/**"]
             SUB_CTRL["SuscripcionController\n@RestController\n/api/v1/subscriptions/**"]
-            STRIPE_WH["StripeWebhookController\n@RestController\n/api/v1/billing/webhook/stripe"]
+            STRIPE_WH["StripeWebhookController\n@RestController\n/api/v1/payments/webhook/stripe"]
         end
         subgraph ADAPTER_OUT["Adaptadores Salida"]
             JPA_PLAN["PlanJpaRepository"]
@@ -251,15 +251,15 @@ erDiagram
 
 | Metodo | Endpoint | Descripcion |
 |--------|----------|-------------|
-| `GET` | `/billing/plans` | Listar planes (FREE, PRO, PREMIUM) |
+| `GET` | `/payments/plans` | Listar planes (FREE, PRO, PREMIUM) |
 | `POST` | `/subscriptions` | Crear suscripcion (Stripe Checkout Session) |
 | `GET` | `/subscriptions/me` | Suscripcion actual usuario |
 | `POST` | `/subscriptions/{id}/cancel` | Cancelar suscripcion |
 | `POST` | `/subscriptions/{id}/change-plan` | Cambiar plan |
-| `POST` | `/billing/webhook/stripe` | **Webhook Stripe** (firma verificada) |
-| `GET` | `/billing/invoices` | Facturas usuario |
-| `GET` | `/billing/invoices/{id}/pdf` | Descargar PDF factura |
-| `POST` | `/billing/portal` | Crear portal cliente Stripe |
+| `POST` | `/payments/webhook/stripe` | **Webhook Stripe** (firma verificada) |
+| `GET` | `/payments/invoices` | Facturas usuario |
+| `GET` | `/payments/invoices/{id}/pdf` | Descargar PDF factura |
+| `POST` | `/payments/portal` | Crear portal cliente Stripe |
 
 ---
 
@@ -295,7 +295,7 @@ sequenceDiagram
     participant M1 as M1 Identidad
     participant M8 as M8 Notificaciones
 
-    STRIPE->>WH: POST /billing/webhook/stripe {event, data}
+    STRIPE->>WH: POST /payments/webhook/stripe {event, data}
     WH->>UC: procesar(payload, signature)
     UC->>SC: verificarFirma(payload, signature)
     SC-->>UC: valido/invalido

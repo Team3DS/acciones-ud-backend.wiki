@@ -15,7 +15,7 @@
 | **M5 Ordenes** | `/orders/**`, `/executions/**` | 8085 | `ordenes_db` | Ciclo vida ordenes, ejecucion Alpaca, comisiones |
 | **M6 Portafolio** | `/portfolio/**`, `/positions/**` | 8086 | `portafolio_db` | Posiciones, valoracion, reservas acciones |
 | **M8 Notificaciones** | `/alerts/**`, `/notifications/**` | 8088 | `avisos_db` | Correos, in-app, alertas precio, reportes mensuales |
-| **M10 Suscripciones** | `/billing/**`, `/subscriptions/**` | 8090 | `pagos_db` | Planes, Stripe, webhooks, premium |
+| **M10 Suscripciones y Pagos** | `/payments/**`, `/subscriptions/**` | 8090 | `pagos_db` | Planes, Stripe, webhooks, premium |
 
 ---
 
@@ -266,18 +266,18 @@ M4 implementa `MarketDataProvider` con Alpaca Market Data (IEX feed). Proveedor 
 
 ---
 
-## M10 - Suscripciones y Pagos (`/api/v1/billing/**`, `/api/v1/subscriptions/**`)
+## M10 - Suscripciones y Pagos (`/api/v1/payments/**`, `/api/v1/subscriptions/**`)
 
 ### Endpoints REST
 
 | Metodo | Endpoint | Descripcion |
 |--------|----------|-------------|
-| `GET` | `/billing/plans` | Listar planes (FREE, PRO, PREMIUM) |
+| `GET` | `/payments/plans` | Listar planes (FREE, PRO, PREMIUM) |
 | `POST` | `/subscriptions` | Crear suscripcion (Stripe Checkout Session) |
 | `GET` | `/subscriptions/me` | Suscripcion actual usuario |
 | `POST` | `/subscriptions/{id}/cancel` | Cancelar suscripcion |
-| `POST` | `/billing/webhook/stripe` | Webhook Stripe (firma verificada) |
-| `GET` | `/billing/invoices` | Facturas usuario |
+| `POST` | `/payments/webhook/stripe` | Webhook Stripe (firma verificada) |
+| `GET` | `/payments/invoices` | Facturas usuario |
 | `GET` | `/internal/subscriptions/{userId}/entitlement` | Verificar premium activo (para M8) |
 
 ### Eventos que Publica M10
