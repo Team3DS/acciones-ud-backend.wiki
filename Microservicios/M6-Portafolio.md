@@ -1,12 +1,12 @@
 # M6 - Portafolio
 
-> **Version**: 0.1 | **Actualizado**: 2026-11-07 | **Estado**: Esqueleto base | **Puerto**: 8086 | **BD**: `portafolio_db`
+> **Version**: 0.2 | **Actualizado**: 2026-11-19 | **Estado**: Alineado al SAD v0.2 | **Puerto**: 8086 | **BD**: `portafolio_db`
 
 ---
 
 ## Responsabilidad
 
-Gestion de posiciones de valores: cantidad, costo promedio, valoracion actual (mark-to-market), P&L realizado/no realizado, reservas de acciones para venta. Coordina con M5 via saga para reserva/confirmacion de posiciones.
+Gestión de posiciones, reservas de acciones para venta, costo promedio y valoración del portafolio. Propiedad exclusiva de `portafolio_db`. Reserva de acciones antes del envío de orden de venta, aplicación idempotente de fills, costo promedio ponderado por compra, valoración con cotizaciones de M4. Coordina con M5 vía contratos REST y eventos RabbitMQ.
 
 ---
 
@@ -179,39 +179,66 @@ classDiagram
 ```mermaid
 erDiagram
     POSICION ||--o{ RESERVA_POSICION : reservas
-    POSICION ||--o{ MOVIMIENTO_POSICION : movimientos
+    POSICION ||--o{ EJECUCION_APLICADA : ejecuciones
 
     POSICION {
         bigint id PK
-        bigint user_id
-        varchar(20) symbol
-        numeric(19,8) cantidad
-        numeric(19,4) costo_promedio
-        numeric(19,4) valor_actual
-        numeric(19,4) pnl_no_realizado
-        numeric(19,4) pnl_realizado
-        timestamp actualizado_en
+        bigint usuario_id
+        bigint accion_id
+        varchar(10) ticker
+        integer cantidad
+        integer cantidad_comprometida
+        numeric(18,4) precio_promedio_compra
+        timestamptz abierta_en
+        timestamptz actualizada_en
+        bigint version
     }
 
     RESERVA_POSICION {
         bigint id PK
         bigint posicion_id FK
-        varchar(100) order_id
-        numeric(19,8) cantidad
-        varchar(20) estado
-        timestamp creado_en
-        timestamp confirmado_en
-        timestamp liberado_en
+        bigint orden_id UK
+        varchar(30) estado_reserva
+        integer cantidad_reservada
+        integer cantidad_consumida
+        integer cantidad_liberada
+        uuid clave_idempotencia UK
+        timestamptz creada_en
+        timestamptz liberada_en
+        varchar(255) motivo_liberacion
     }
 
-    MOVIMIENTO_POSICION {
+    EJECUCION_APLICADA {
         bigint id PK
         bigint posicion_id FK
-        varchar(30) tipo
-        numeric(19,8) cantidad
-        numeric(19,4) precio
-        varchar(100) execution_id
-        timestamp timestamp
+        bigint ejecucion_orden_id UK
+        bigint orden_id
+        varchar(30) lado_orden
+        integer cantidad
+        numeric(18,4) precio_ejecucion
+        numeric(18,4) precio_promedio_costo
+        uuid clave_idempotencia UK
+        timestamptz ejecutada_en
+        timestamptz aplicada_en
+    }
+
+    OUTBOX_EVENTO {
+        uuid id PK
+        varchar(50) tipo_agregado
+        varchar(64) agregado_id
+        varchar(100) tipo_evento
+        jsonb carga
+        timestamptz creado_en
+        timestamptz publicado_en
+        integer intentos
+    }
+
+    INBOX_EVENTO {
+        uuid evento_id PK
+        varchar(30) servicio_origen
+        varchar(100) tipo_evento
+        timestamptz recibido_en
+        timestamptz procesado_en
     }
 ```
 

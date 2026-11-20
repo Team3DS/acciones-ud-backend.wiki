@@ -1,12 +1,12 @@
 # M2 - Cuentas y Fondos
 
-> **Version**: 1.1 | **Actualizado**: 2026-11-16 | **Estado**: Implementado (contrato completo) | **Puerto**: 8082 | **BD**: `fondos_db` | **SAD**: RF-06, RF-07, RF-08, RF-09
+> **Version**: 0.2 | **Actualizado**: 2026-11-19 | **Estado**: Alineado al SAD v0.2 | **Puerto**: 8082 | **BD**: `fondos_db` | **SAD**: RF-06, RF-07, RF-08, RF-09
 
 ---
 
 ## Responsabilidad
 
-Gestion de cuentas de efectivo: saldo contable, disponible, reservas para ordenes, movimientos monetarios (depositos, retiros, debitos, creditos). Coordina con M5 via saga para reserva/confirmacion/liberacion de fondos. M2 es propietario de `fondos_db` con tablas: `CUENTA_CORRETAJE`, `MOVIMIENTO_SALDO`, `RESERVA_FONDOS`, `OUTBOX_EVENTO`.
+Gestiona la cuenta de corretaje en Alpaca (sandbox) y el saldo en la plataforma: saldo contable, disponible, reservado por órdenes de compra, y el historial de movimientos monetarios (fondos, débitos por compra, créditos por venta, comisiones, ajustes). Coordina con M5 via saga para reserva, confirmación y liberación de fondos. M2 es propietario exclusivo de `fondos_db` con tablas: `CUENTA_CORRETAJE`, `MOVIMIENTO_SALDO`, `RESERVA_FONDOS`, `OUTBOX_EVENTO`. Trazabilidad: M2 · RF-06, RF-07, RF-08, RF-09, RF-64, RNF-13, RNF-14, RNF-16.
 
 ---
 
@@ -15,12 +15,12 @@ Gestion de cuentas de efectivo: saldo contable, disponible, reservas para ordene
 ```mermaid
 flowchart TB
     subgraph DOMAIN["DOMAIN - co.edu.udistrital.acciones.m2cuentasfondos.domain"]
-        CUENTA["CuentaCorretaje (Entity)\n@Table(cuenta_corretaje)\n- id, usuarioId, saldoContable, saldoDisponible, saldoReservado, estado"]
-        MOVIMIENTO["MovimientoSaldo (Entity)\n@Table(movimiento_saldo)\n- id, cuentaCorretajeId, tipo, monto, saldoPosterior, referencia, idempotencyKey, creadoEn"]
-        RESERVA["ReservaFondos (Entity)\n@Table(reserva_fondos)\n- id, cuentaCorretajeId, ordenId, monto, estado, idempotencyKey, creadoEn, confirmadoEn, liberadoEn"]
-        ESTADO_CUENTA["EstadoCuenta (Enum)\nACTIVA, BLOQUEADA, CERRADA"]
-        TIPO_MOV["TipoMovimiento (Enum)\nDEPOSITO, RETIRO, DEBITO_COMPRA, CREDITO_VENTA, RESERVA, LIBERACION, AJUSTE"]
-        ESTADO_RES["EstadoReserva (Enum)\nPENDING, CONFIRMED, RELEASED, EXPIRED"]
+        CUENTA["CuentaCorretaje (Entity)\n@Table(cuenta_corretaje)\n- id, usuarioId, alpacaAccountId, estadoCuenta, moneda, saldoTotal, saldoReservado, claveIdempotencia, version, creadoEn, actualizadoEn"]
+        MOVIMIENTO["MovimientoSaldo (Entity)\n@Table(movimiento_saldo)\n- id, cuentaCorretajeId, tipoMovimiento, signo, monto, saldoResultante, ejecucionOrdenId, referenciaExterna, descripcion, claveIdempotencia, ocurridoEn"]
+        RESERVA["ReservaFondos (Entity)\n@Table(reserva_fondos)\n- id, cuentaCorretajeId, ordenId, estadoReserva, montoReservado, montoConsumido, montoLiberado, claveIdempotencia, creadaEn, liberadaEn, motivoLiberacion"]
+        ESTADO_CUENTA["EstadoCuenta (Enum)\nPENDIENTE, ACTIVA, FALLIDA, INACTIVA"]
+        TIPO_MOV["TipoMovimiento (Enum)\nFONDEO, DEBITO_COMPRA, CREDITO_VENTA, COMISION, AJUSTE_CREDITO, AJUSTE_DEBITO"]
+        ESTADO_RES["EstadoReserva (Enum)\nACTIVA, CONSUMIDA, LIBERADA"]
     end
 
     subgraph APPLICATION["APPLICATION - co.edu.udistrital.acciones.m2cuentasfondos.application"]
@@ -116,10 +116,71 @@ Fondos disponibles = saldo total - saldo reservado. Cada reserva se identifica p
 
 Tablas (SAD Anexo A): `CUENTA_CORRETAJE`, `MOVIMIENTO_SALDO`, `RESERVA_FONDOS`, `OUTBOX_EVENTO`.
 
-Restricciones físicas:
-- `CUENTA_CORRETAJE`: `usuario_id` UK (una cuenta por usuario), `estado IN ('ACTIVA', 'BLOQUEADA', 'CERRADA')`
-- `MOVIMIENTO_SALDO`: `idempotency_key` UK, `tipo IN ('DEPOSITO', 'RETIRO', 'DEBITO_COMPRA', 'CREDITO_VENTA', 'RESERVA', 'LIBERACION', 'AJUSTE')`
-- `RESERVA_FONDOS`: `orden_id` UK (una reserva por orden), `estado IN ('PENDING', 'CONFIRMED', 'RELEASED', 'EXPIRED')`, `idempotency_key`
+### CUENTA_CORRETAJE
+
+| Campo | Tipo | Restricciones |
+|-------|------|---------------|
+| id | BIGINT | PK |
+| usuario_id | BIGINT | UK, sin FK (contrato con M1) |
+| alpaca_account_id | VARCHAR(64) | UK, opcional |
+| estado_cuenta | VARCHAR(30) | CHECK IN ('PENDIENTE','ACTIVA','FALLIDA','INACTIVA') |
+| moneda | CHAR(3) | CHECK = 'USD' |
+| saldo_total | NUMERIC(18,2) | NOT NULL |
+| saldo_reservado | NUMERIC(18,2) | NOT NULL, CHECK >= 0 |
+| clave_idempotencia | UUID | UK |
+| version | BIGINT | @Version |
+| creado_en | TIMESTAMPTZ | NOT NULL |
+| actualizado_en | TIMESTAMPTZ | NOT NULL |
+
+### MOVIMIENTO_SALDO
+
+| Campo | Tipo | Restricciones |
+|-------|------|---------------|
+| id | BIGINT | PK |
+| cuenta_corretaje_id | BIGINT | FK -> CUENTA_CORRETAJE.id |
+| tipo_movimiento | VARCHAR(30) | FONDEO, DEBITO_COMPRA, CREDITO_VENTA, COMISION, AJUSTE_CREDITO, AJUSTE_DEBITO |
+| signo | SMALLINT | +1 abona, -1 debita (validado por CHECK) |
+| monto | NUMERIC(18,2) | > 0 |
+| saldo_resultante | NUMERIC(18,2) | NOT NULL |
+| ejecucion_orden_id | BIGINT | Opcional, sin FK (contrato con M5) |
+| referencia_externa | VARCHAR(100) | Opcional |
+| descripcion | VARCHAR(255) | Opcional |
+| clave_idempotencia | UUID | UK |
+| ocurrido_en | TIMESTAMPTZ | NOT NULL |
+
+UK compuestas: (ejecucion_orden_id, tipo_movimiento)
+
+### RESERVA_FONDOS
+
+| Campo | Tipo | Restricciones |
+|-------|------|---------------|
+| id | BIGINT | PK |
+| cuenta_corretaje_id | BIGINT | FK -> CUENTA_CORRETAJE.id |
+| orden_id | BIGINT | UK, sin FK (contrato con M5) |
+| estado_reserva | VARCHAR(30) | CHECK IN ('ACTIVA','CONSUMIDA','LIBERADA') |
+| monto_reservado | NUMERIC(18,2) | > 0, inmutable |
+| monto_consumido | NUMERIC(18,2) | >= 0 |
+| monto_liberado | NUMERIC(18,2) | Opcional, = GREATEST(monto_reservado - monto_consumido, 0) |
+| clave_idempotencia | UUID | UK, inmutable |
+| creada_en | TIMESTAMPTZ | NOT NULL |
+| liberada_en | TIMESTAMPTZ | Opcional |
+| motivo_liberacion | VARCHAR(255) | Opcional |
+
+Checks: monto_liberado coherente con monto_reservado - monto_consumido; liberada_en nula <=> monto_liberado nulo.
+
+### OUTBOX_EVENTO
+
+| Campo | Tipo | Restricciones |
+|-------|------|---------------|
+| id | UUID | PK |
+| tipo_agregado | VARCHAR(50) | NOT NULL |
+| agregado_id | VARCHAR(64) | NOT NULL |
+| tipo_evento | VARCHAR(100) | NOT NULL |
+| carga | JSONB | NOT NULL |
+| creado_en | TIMESTAMPTZ | NOT NULL |
+| publicado_en | TIMESTAMPTZ | Opcional |
+| intentos | INTEGER | >= 0 |
+| ultimo_error | VARCHAR(500) | Opcional |
 
 ---
 
@@ -127,10 +188,9 @@ Restricciones físicas:
 
 | Evento | Routing Key | Payload | Consumidores |
 |--------|-------------|---------|--------------|
-| `FondosReservados` | `m2.fondos.reservados` | `{reservationId, orderId, userId, amount}` | M5 (coordinacion saga) |
-| `FondosConfirmados` | `m2.fondos.confirmados` | `{reservationId, executionId, amount}` | M5 |
-| `FondosLiberados` | `m2.fondos.liberados` | `{reservationId, reason}` | M5 |
-| `MovimientoCreado` | `m2.movimiento.creado` | `{movementId, userId, type, amount, balance}` | M8 (notificacion), M6 (valoracion) |
+| `EjecucionAplicada` | `m2.fondos.ejecucion_aplicada` | `{eventId, reservationId, executionId, amount}` | M5 (coordinacion saga) |
+| `SaldoActualizado` | `m2.saldo.actualizado` | `{userId, available, reserved, total}` | M8 (notificacion) |
+| `FondosLiberados` | `m2.fondos.liberados` | `{reservationId, reason, releasedAmount}` | M8 |
 
 ---
 
