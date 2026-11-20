@@ -121,7 +121,7 @@ record UserInfo(
 | `OrdenEjecutada` | M5 | Confirmar reserva automatica |
 | `OrdenCancelada` | M5 | Liberar reserva |
 | `OrdenRechazada` | M5 | Liberar reserva |
-| `SuscripcionActivada` | M10 | Programar cargo recurrente |
+| `SuscripcionActivada` | M10 | Gestion informativa (cobro recurrente gestionado por Stripe en M10) |
 
 ---
 
@@ -164,7 +164,29 @@ M3 es propietario de `catalogo_db` con tablas: `MERCADO`, `SECTOR`, `ACCION`. Lo
 | `GET` | `/quotes/{symbol}/history` | Historico (parametros: from, to, interval) |
 | `GET` | `/market/hours?market=NYSE` | Horarios de mercado (abierto/cerrado/pre/post) |
 | `GET` | `/market/status` | Estado global de mercados (sin parametro) o estado de mercado especifico |
-| `WS` | `/market/ws/quotes` | WebSocket tiempo real (STOMP over WS, endpoint /app/quotes/**) |
+| `WS` | `/api/v1/market/ws/quotes` o `/market/ws/quotes` | WebSocket tiempo real (STOMP over WS/SockJS, endpoint `/app/quotes/**`, topic `/topic/quotes`) |
+
+#### Especificación WebSocket STOMP (M4)
+- **Protocolo de Transporte**: WebSocket con soporte fallback SockJS.
+- **Ruta de handshake**: `/api/v1/market/ws/quotes` (enrutada transparentemente por el API Gateway a M4).
+- **Destino de suscripción de cotizaciones**: `/topic/quotes` (broadcast periódico cada 15 segundos y bajo actualización).
+- **Comandos de aplicación**:
+  - `/app/quotes/subscribe/{symbols}`: Suscribe la sesión a cotizaciones de símbolos específicos separados por coma (e.g. `AAPL,MSFT,NVDA`).
+  - `/app/quotes/unsubscribe`: Cancela la suscripción de la sesión.
+- **Formato del payload de cotización**:
+  ```json
+  {
+    "symbol": "AAPL",
+    "price": 224.23,
+    "bid": 224.20,
+    "ask": 224.25,
+    "change": 1.50,
+    "changePct": 0.67,
+    "volume": 45120300,
+    "timestamp": "2026-11-20T14:00:00Z"
+  }
+  ```
+- **Intervalos admitidos en histórico (`/quotes/{symbol}/history`)**: `1m`, `5m`, `15m`, `1h`, `1d`. Límites: máximo 1000 registros por consulta; paginación y ventanas temporales validadas contra zona `America/New_York`.
 
 M4 es propietario de `mercado_db` con tablas: `HORARIO_MERCADO`, `FERIADO_MERCADO`. Los datos de cotizacion viven en caché Redis (no series en PostgreSQL v1.1). M4 valida simbolos contra M3 vía REST (`CatalogoRestClient`).
 
@@ -313,12 +335,12 @@ record DomainEventEnvelope(
 | Convencion | Regla |
 |------------|-------|
 | **Versionado** | `/api/v1/` en path. Cambios breaking -> `/api/v2/` |
-| **Idempotencia** | Header `Idempotency-Key` obligatorio en POST/PATCH mutantes |
+| **Idempotencia** | Header `Idempotency-Key` obligatorio en POST/PATCH mutantes (prefijos `DEP:`, `RET:`, `RES:`, `CNF:`, 409 si cambia el contenido) |
 | **Paginacion** | `page` (0-based), `size` (default 20, max 100) |
-| **Errores** | RFC 7807 ProblemDetail: `{timestamp, status, error, message, path, traceId}` |
+| **Errores** | RFC 9457 Problem Details for HTTP APIs (supera RFC 7807): `{type, title, status, detail, instance, traceId}` |
 | **Trazabilidad** | Header `X-Correlation-ID` propagado en toda la cadena |
-| **Seguridad** | JWT Bearer token en `Authorization` (excepto `/auth/**`, `/actuator/**`) |
-| **Eventos** | Exchange topic durable `acciones.ud`. No deserializacion Java insegura. |
+| **Seguridad** | JWT Bearer token en `Authorization` (excepto `/auth/**`, `/actuator/health`) |
+| **Eventos** | Exchange topic durable `acciones.ud`. Formato `DomainEventEnvelope<T>` con `schemaVersion` y sin deserializacion Java insegura. |
 
 ---
 
