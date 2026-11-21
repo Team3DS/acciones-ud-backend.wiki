@@ -15,7 +15,7 @@
 | **M5 Ordenes** | `/orders/**`, `/executions/**` | 8085 | `ordenes_db` | Ciclo vida ordenes, ejecucion Alpaca, comisiones |
 | **M6 Portafolio** | `/portfolio/**`, `/positions/**` | 8086 | `portafolio_db` | Posiciones, valoracion, reservas acciones |
 | **M8 Notificaciones** | `/alerts/**`, `/notifications/**` | 8088 | `avisos_db` | Correos, in-app, alertas precio, reportes mensuales |
-| **M10 Suscripciones y Pagos** | `/payments/**`, `/subscriptions/**` | 8090 | `pagos_db` | Planes, Stripe, webhooks, premium |
+| **M10 Suscripciones y Pagos** | `/payments/**`, `/subscriptions/**`, `/watchlist/**` | 8090 | `pagos_db` | Plan Premium, Stripe Checkout, webhooks, recibos, entitlement premium, watchlist |
 
 ---
 
@@ -230,7 +230,7 @@ M4 implementa `MarketDataProvider` con Alpaca Market Data (IEX feed). Proveedor 
 | Evento | Routing Key | Payload | Consumidores |
 |--------|-------------|---------|--------------|
 | `OrdenCreada` | `m5.orden.creada` | `{orderId, userId, symbol, side, qty, type}` | M8 |
-| `OrdenEjecutada` | `m5.orden.ejecutada` | `{orderId, executionId, fills[], totalAmount}` | M2, M6, M8, M10 |
+| `OrdenEjecutada` | `m5.orden.ejecutada` | `{orderId, executionId, fills[], totalAmount}` | M2, M6, M8 |
 | `OrdenCancelada` | `m5.orden.cancelada` | `{orderId, reason}` | M2, M6, M8 |
 | `OrdenRechazada` | `m5.orden.rechazada` | `{orderId, reason, brokerError}` | M2, M6, M8 |
 
@@ -283,32 +283,45 @@ M4 implementa `MarketDataProvider` con Alpaca Market Data (IEX feed). Proveedor 
 | `OrdenRechazada` | M5 | Notificacion in-app |
 | `MercadoAbierto` | M4 | Aviso a suscritos |
 | `MercadoCerrado` | M4 | Aviso a suscritos |
-| `SuscripcionActivada` | M10 | Habilitar alertas premium |
-| `SuscripcionCancelada` | M10 | Desactivar alertas premium |
+| `SuscripcionActivada` | M10 | Notificacion de suscripcion (el premium se verifica con el entitlement de M10) |
+| `SuscripcionCancelada` | M10 | Notificacion y desactivacion de alertas premium |
+| `SuscripcionVencida` | M10 | Notificacion y desactivacion de alertas premium |
+| `PagoFallido` | M10 | Notificacion de suscripcion |
 
 ---
 
-## M10 - Suscripciones y Pagos (`/api/v1/payments/**`, `/api/v1/subscriptions/**`)
+## M10 - Suscripciones y Pagos (`/api/v1/payments/**`, `/api/v1/subscriptions/**`, `/api/v1/watchlist/**`)
+
+Requerimientos: RF-59, RF-60, RF-61 y RF-62 (Should). Un solo plan pago, `PREMIUM`, de USD 12 al mes o USD 120 al año, cobrado con Stripe en modo de prueba. El detalle esta en [M10 Suscripciones y Pagos](Microservicios/M10-Suscripciones-Pagos).
 
 ### Endpoints REST
 
 | Metodo | Endpoint | Descripcion |
 |--------|----------|-------------|
-| `GET` | `/payments/plans` | Listar planes (FREE, PRO, PREMIUM) |
-| `POST` | `/subscriptions` | Crear suscripcion (Stripe Checkout Session) |
-| `GET` | `/subscriptions/me` | Suscripcion actual usuario |
-| `POST` | `/subscriptions/{id}/cancel` | Cancelar suscripcion |
-| `POST` | `/payments/webhook/stripe` | Webhook Stripe (firma verificada) |
-| `GET` | `/payments/invoices` | Facturas usuario |
-| `GET` | `/internal/subscriptions/{userId}/entitlement` | Verificar premium activo (para M8) |
+| `GET` | `/payments/plans` | Plan Premium con sus precios mensual y anual (publico) |
+| `POST` | `/subscriptions` | Iniciar suscripcion: crea la Stripe Checkout Session (`Idempotency-Key` obligatorio) |
+| `GET` | `/subscriptions/me` | Estado premium y suscripcion actual del usuario |
+| `POST` | `/subscriptions/{id}/cancel` | Programar la cancelacion al final del periodo pagado |
+| `POST` | `/subscriptions/{id}/change-plan` | Cambiar entre intervalo mensual y anual |
+| `GET` | `/payments/invoices` | Recibos del usuario (paginado) |
+| `POST` | `/payments/webhook/stripe` | Webhook de Stripe (firma verificada, publico) |
+| `GET` | `/watchlist` | Watchlist del usuario premium con el ultimo precio de M4 |
+| `POST` | `/watchlist/items` | Agregar un simbolo del catalogo de M3 |
+| `DELETE` | `/watchlist/items/{symbol}` | Quitar un simbolo |
+| `GET` | `/internal/subscriptions/{userId}/entitlement` | `{active, validUntil}` para M8, con el token compartido `M10_INTERNAL_TOKEN` = `M8_SERVICE_TOKEN` (no pasa por el gateway) |
 
 ### Eventos que Publica M10
 
-| Evento | Routing Key | Payload |
-|--------|-------------|---------|
-| `SuscripcionActivada` | `m10.suscripcion.activada` | `{userId, planId, stripeSubscriptionId}` |
-| `SuscripcionCancelada` | `m10.suscripcion.cancelada` | `{userId, planId, canceledAt}` |
-| `PagoFallido` | `m10.pago.fallido` | `{userId, invoiceId, attempt, nextRetry}` |
+Sobre con `source: "M10"`.
+
+| Evento | Routing Key | Payload | Consumidores |
+|--------|-------------|---------|--------------|
+| `SuscripcionActivada` | `m10.suscripcion.activada` | `{userId, planId, interval, stripeSubscriptionId, validUntil}` | M2, M8 |
+| `SuscripcionCancelada` | `m10.suscripcion.cancelada` | `{userId, planId, canceledAt}` | M8 |
+| `SuscripcionVencida` | `m10.suscripcion.vencida` | `{userId, planId, expiredAt, reason}` | M8 |
+| `PagoFallido` | `m10.pago.fallido` | `{userId, invoiceId, attempt, nextRetry}` | M8 |
+
+M10 no consume eventos en esta version.
 
 ---
 
