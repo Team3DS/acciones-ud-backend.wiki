@@ -537,7 +537,7 @@ sequenceDiagram
     M10-->>FE: 201 {sessionId, checkoutUrl, expiresAt}
     FE->>ST: redirige a checkoutUrl
     Note over FE,ST: el usuario paga con una tarjeta de prueba
-    ST-->>FE: redirige a FRONTEND_URL/billing/success
+    ST-->>FE: redirige a FRONTEND_URL/?billing=success
     ST->>M10: webhook checkout.session.completed
     ST->>M10: webhook invoice.paid
     FE->>GW: GET /api/v1/subscriptions/me
@@ -653,8 +653,8 @@ app:
   stripe:
     api-key: ${STRIPE_API_KEY}
     webhook-secret: ${STRIPE_WEBHOOK_SECRET}
-    success-url: ${FRONTEND_URL}/billing/success?session_id={CHECKOUT_SESSION_ID}
-    cancel-url: ${FRONTEND_URL}/billing/cancel
+    success-url: ${FRONTEND_URL:http://127.0.0.1:5173}/?billing=success&session_id={CHECKOUT_SESSION_ID}
+    cancel-url: ${FRONTEND_URL:http://127.0.0.1:5173}/?billing=cancel
   m3-client:
     base-url: ${M3_BASE_URL:http://m3-catalogo-mercados:8083}
   m4-client:
@@ -665,7 +665,9 @@ app:
 |----------|-----|
 | `STRIPE_API_KEY` | Clave secreta o restringida de Stripe en modo de prueba (`sk_test_...` o `rk_test_...`). |
 | `STRIPE_WEBHOOK_SECRET` | Secreto de firma del endpoint de webhooks (`whsec_...`). |
-| `FRONTEND_URL` | URL base del frontend para volver de Checkout. |
+| `FRONTEND_URL` | URL base del frontend, sin `/` final, a la que vuelve el usuario desde Checkout. Por defecto `http://127.0.0.1:5173`, el servidor de desarrollo de Vite. En el despliegue público es la URL del sitio estático. |
+
+El frontend no tiene router y se compila como sitio estático con `base: './'`, así que Stripe devuelve al usuario a la raíz con un parámetro: `?billing=success&session_id=...` si pagó, o `?billing=cancel` si canceló. Al cargar con `billing=success`, el frontend consulta `GET /api/v1/subscriptions/me` y limpia el parámetro de la URL. El premium se activa cuando llega el webhook, no por el regreso desde Checkout.
 | `JWT_SECRET` | Mismo secreto de M1, para validar el JWT del usuario y firmar el token de servicio hacia M3 y M4. |
 | `M10_INTERNAL_TOKEN` | Token compartido para `/internal/**`. Debe ser igual a `M8_SERVICE_TOKEN`. |
 | `M3_BASE_URL`, `M4_BASE_URL` | URLs internas de M3 y M4. |

@@ -69,7 +69,6 @@ flowchart TB
     M8 --> RMQ
     
     M10 --> PG
-    M10 --> RD
     M10 --> RMQ
 
     %% Health checks
@@ -197,9 +196,15 @@ ALPACA_BASE_URL=https://paper-api.alpaca.markets
 # Resend Email (REQUERIDO para M8)
 RESEND_API_KEY=re_xxxxxxxxxxxxx
 
-# Stripe Test (REQUERIDO para M10)
-STRIPE_API_KEY=sk_test_xxxxxxxxxxxxx
+# Stripe en modo de prueba (M10; sin ellas M10 arranca, pero el pago responde 503)
+STRIPE_API_KEY=rk_test_xxxxxxxxxxxxx
 STRIPE_WEBHOOK_SECRET=whsec_xxxxxxxxxxxxx
+
+# Frontend al que vuelve el usuario desde Stripe Checkout (sin / final)
+FRONTEND_URL=http://127.0.0.1:5173
+
+# Token compartido M8 -> M10 (/internal/**); el compose lo pasa a M10 como M10_INTERNAL_TOKEN
+M8_SERVICE_TOKEN=generar_64_caracteres_hex
 
 # JWT (generar secreto seguro 64+ chars)
 JWT_SECRET=your_super_secret_jwt_key_min_64_chars_base64_encoded
@@ -219,7 +224,9 @@ EUREKA_URL=http://localhost:8761/eureka
 | `SERVER_PORT` | 8081 | 8082 | 8083 | 8084 | 8085 | 8086 | 8088 | 8090 |
 | `ALPACA_*` | - | - | - | Requerido | Requerido | - | - | - |
 | `RESEND_API_KEY` | - | - | - | - | - | - | Requerido | - |
-| `STRIPE_*` | - | - | - | - | - | - | - | Requerido |
+| `STRIPE_*` | - | - | - | - | - | - | - | Requerido para cobrar |
+| `FRONTEND_URL` | - | - | - | - | - | - | - | Requerido |
+| `M8_SERVICE_TOKEN` / `M10_INTERNAL_TOKEN` | - | - | - | - | - | - | `M8_SERVICE_TOKEN` | `M10_INTERNAL_TOKEN` (mismo valor) |
 
 ---
 

@@ -34,7 +34,7 @@ flowchart TB
         M5["M5 Ordenes (8085)\nordenes_db\nCiclo vida, Coordinacion M2/M6, Alpaca"]
         M6["M6 Portafolio (8086)\nportafolio_db\nPosiciones, Reservas acciones, Valoracion"]
         M8["M8 Notificaciones (8088)\navisos_db\nCorreo Resend, In-app, Alertas"]
-        M10["M10 Suscripciones (8090)\npagos_db\nPlanes, Stripe, Webhooks, Premium"]
+        M10["M10 Suscripciones (8090)\npagos_db\nPremium, Stripe, Webhooks, Watchlist"]
     end
 
     subgraph DATA["Persistencia - PostgreSQL 16 (Una instancia, 8 BD logicas)"]
@@ -79,7 +79,7 @@ flowchart TB
 
     M1 -.->|Eventos: UsuarioRegistrado| MQ
     M5 -.->|Eventos: OrdenCreada/Ejecutada/Cancelada| MQ
-    M10 -.->|Eventos: SuscripcionActivada/Cancelada| MQ
+    M10 -.->|Eventos: SuscripcionActivada/Cancelada/Vencida, PagoFallido| MQ
 
     MQ -.->|Aplicar movimientos| M2
     MQ -.->|Actualizar posiciones| M6
@@ -162,7 +162,7 @@ Gateway (8080) -> /api/v1/market/**    -> M4 (8084)
 Gateway (8080) -> /api/v1/orders/**    -> M5 (8085)
 Gateway (8080) -> /api/v1/portfolio/** -> M6 (8086)
 Gateway (8080) -> /api/v1/alerts/**    -> M8 (8088)
-Gateway (8080) -> /api/v1/billing/**   -> M10 (8090)
+Gateway (8080) -> /api/v1/subscriptions/**, /api/v1/payments/**, /api/v1/watchlist/** -> M10 (8090)
 ```
 
 ### Eventos Asincronos (RabbitMQ)
@@ -172,7 +172,7 @@ flowchart LR
     subgraph Publishers["Publicadores"]
         M1_EVT["M1: UsuarioRegistrado"]
         M5_EVT["M5: OrdenCreada\nOrdenEjecutada\nOrdenCancelada\nOrdenRechazada"]
-        M10_EVT["M10: SuscripcionActivada\nSuscripcionCancelada\nPagoFallido"]
+        M10_EVT["M10: SuscripcionActivada\nSuscripcionCancelada\nSuscripcionVencida\nPagoFallido"]
     end
 
     subgraph Exchange["Exchange: acciones.ud (topic)"]
@@ -189,7 +189,7 @@ flowchart LR
 
     M1_EVT -->|routing: m1.usuario.registrado| EX
     M5_EVT -->|routing: m5.orden.*| EX
-    M10_EVT -->|routing: m10.suscripcion.*| EX
+    M10_EVT -->|routing: m10.suscripcion.*, m10.pago.fallido| EX
 
     EX -->|queue: m2.movimientos| M2_CONS
     EX -->|queue: m6.posiciones| M6_CONS
